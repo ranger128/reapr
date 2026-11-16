@@ -1,6 +1,6 @@
 # Tool design: verbs, names and shapes
 
-Status: **in progress**. Build step 1 (renames and result shapes) is done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
+Status: **in progress**. Build steps 1 (renames and result shapes) and 2 (pcap tools) are done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
 
 ## Goals
 
@@ -145,12 +145,12 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 
 | Tool | Signature | Returns |
 | --- | --- | --- |
-| `pcap_list` **new** | `()` | `pcaps[]`: `name, bytes, modified`. |
+| `pcap_list` | `()` | `pcaps[]`: `name, bytes, modified`. |
 | `pcap_read` (renamed from `read_pcap`) | `(pcap, offset=0, limit=50, filter?, detail=false)` | `total, packets[]`. New `filter` takes BPF, e.g. `udp port 53`. |
-| `pcap_stats` **new** | `(pcap)` | `packets, bytes, start, end, link_type, protocols[]`: `proto, packets, bytes`, and `talkers[]`: `ip, packets, bytes`. The first call to make on an unknown capture. |
-| `pcap_flows` **new** | `(pcap, offset=0, limit=50)` | `total, flows[]`: `proto, src, sport, dst, dport, packets, bytes, start, end`. |
-| `pcap_filter` **new** | `(pcap, filter, save_as)` | `saved, matched`. Writes the matching packets to a new pcap so the other tools can work on the subset. |
-| `decode` **new** | `(pcap + index)` or `(hex, first_layer="Ether")` | `summary, hex, layers[]`. Full fields for one packet. `first_layer` accepts any Scapy layer, so it also decodes a WiFi frame (`RadioTap`) or a BLE advertisement payload (`EIR_Hdr`). |
+| `pcap_stats` | `(pcap)` | `packets, bytes, start, end, link_type, protocols[]`: `proto, packets, bytes`, and `talkers[]`: `ip, packets, bytes`. The first call to make on an unknown capture. |
+| `pcap_flows` | `(pcap, offset=0, limit=50)` | `total, flows[]`: `proto, src, sport, dst, dport, packets, bytes, start, end`. |
+| `pcap_filter` | `(pcap, filter, save_as)` | `saved, matched`. Writes the matching packets to a new pcap so the other tools can work on the subset. |
+| `decode` | `(pcap + index)` or `(hex, first_layer="Ether")` | `summary, hex, layers[]`. Full fields for one packet. `first_layer` accepts any Scapy layer, so it also decodes a WiFi frame (`RadioTap`) or a BLE advertisement payload (`EIR_Hdr`). |
 
 ### Raw escape hatches
 
@@ -227,7 +227,7 @@ Seven renames: `interfaces`, `sniff`, `read_pcap`, `write_pcap`, and from PR 4 `
 Suggested build order, one PR each:
 
 1. Renames and result shapes for the existing tools. **Done.**
-2. Pcap tools: `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `decode`.
+2. Pcap tools: `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `decode`. **Done.**
 3. Wired discovery: `ping_scan`, `ndp_scan`, `dhcp_scan`, `mdns_scan`, `mdns_query`, `ssdp_scan`.
 4. WiFi: `channels` and `pcap` on `wifi_scan`, then `wifi_client_scan`.
 5. Bluetooth: `bt_list`, `bt_set_power`, `ble_scan`, `ble_capture`, `bt_scan`.
