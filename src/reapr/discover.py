@@ -9,7 +9,7 @@ from pydantic import Field
 from scapy.packet import Packet
 
 from .app import MAX_PACKETS, Iface, Timeout, mcp, on
-from .probes import _text, dns_answers, rtt_ms, vendor
+from .probes import _text, dns_answers, rtt_ms
 
 MDNS, SSDP = "224.0.0.251", "239.255.255.250"
 BROWSE = "_services._dns-sd._udp.local"
@@ -101,24 +101,12 @@ def ping_scan(network: Annotated[str, Field(description="IPv4 address or CIDR, e
     Hosts that block ICMP stay hidden; on the local subnet arp_scan finds those too.
     """
     net = ipaddress.ip_network(network, strict=False)
-    if net.num_addresses > MAX_PACKETS * 4:
+    if net.num_addresses > 4096:
         raise ValueError("network too large; scan a /20 or smaller")
     targets = [str(h) for h in net.hosts()] or [str(net.network_address)]
     ans, _ = scapy.sr(scapy.IP(dst=targets) / scapy.ICMP(id=random.randrange(1, 65536)), timeout=timeout, verbose=False)
     hosts = [{"ip": r.src, "rtt_ms": rtt_ms(s, r), "ttl": r.ttl} for s, r in ans if r[scapy.ICMP].type == 0]
     return {"count": len(hosts), "hosts": sorted(hosts, key=lambda h: ipaddress.ip_address(h["ip"]))}
-
-
-@mcp.tool
-def ndp_scan(timeout: Timeout = 2, iface: Iface = None) -> dict[str, Any]:
-    """Find IPv6 hosts on the local link by pinging the all-nodes address. The IPv6 counterpart of arp_scan.
-
-    Returns count and one host row per address that answered: ip (usually link-local, fe80::), mac and vendor.
-    """
-    probe = scapy.IPv6(dst=scoped("ff02::1", iface)) / scapy.ICMPv6EchoRequest(id=random.randrange(1, 65536))
-    replies = ask(probe, "icmp6 and ip6[40] == 129", timeout, iface)
-    hosts = {r[scapy.IPv6].src: {"ip": r[scapy.IPv6].src, "mac": r.src, "vendor": vendor(r.src)} for r in replies if r.haslayer(scapy.IPv6)}
-    return {"count": len(hosts), "hosts": list(hosts.values())}
 
 
 @mcp.tool

@@ -10,7 +10,7 @@ from pydantic import Field
 from scapy.packet import Packet
 from scapy.utils import ltoa
 
-from .app import MAX_PACKETS, Host, Iface, Ports, Timeout, mcp, on
+from .app import Host, Iface, Ports, Timeout, mcp, on
 
 
 def resolve(host: str) -> str:
@@ -97,7 +97,7 @@ def arp_scan(network: Annotated[str, Field(description="IPv4 address or CIDR on 
 
     Returns count and one host row per host that answered: ip, mac and vendor (from the MAC prefix, null when unknown).
     """
-    if ipaddress.ip_network(network, strict=False).num_addresses > MAX_PACKETS * 4:
+    if ipaddress.ip_network(network, strict=False).num_addresses > 4096:
         raise ValueError("network too large; scan a /20 or smaller")
     ans, _ = scapy.arping(network, timeout=timeout, verbose=False, **on(iface))
     hosts = [{"ip": r.psrc, "mac": r.hwsrc, "vendor": vendor(r.hwsrc)} for _, r in ans]

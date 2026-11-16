@@ -26,10 +26,10 @@ async def test_tools_are_exposed():
     assert names == {
         "iface_list", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
         "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan", "wifi_client_scan",
-        "ping_scan", "ndp_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
-        "bt_list", "bt_set_power", "ble_scan", "ble_capture", "bt_scan",
+        "ping_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
+        "bt_list", "bt_set_power", "ble_scan",
         "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "decode",
-        "craft", "send", "send_recv", "pcap_write",
+        "craft", "send", "send_recv",
     }
 
 
@@ -53,9 +53,25 @@ async def test_craft_rejects_bad_layers(layers):
         await call("craft", layers=layers)
 
 
+async def test_nested_fields_round_trip_through_decode_and_craft():
+    reply = scapy.IP() / scapy.UDP() / scapy.DNS(qr=1, qd=scapy.DNSQR(qname="a.example"), an=scapy.DNSRR(rrname="a.example", rdata="192.0.2.7"))
+    seen = await call("decode", hex=bytes(reply).hex(), first_layer="IP")
+    dns = seen["layers"][2]
+    assert dns["qd"][0][0]["qname"] == "a.example." and dns["an"][0][0]["rdata"] == "192.0.2.7"
+    assert (await call("craft", layers=seen["layers"]))["hex"] == seen["hex"]
+    asked = await call("craft", layers=[{"layer": "IP"}, {"layer": "UDP"}, {"layer": "DNS", "qd": [[{"layer": "DNSQR", "qname": "b.example"}]]}])
+    assert asked["layers"][2]["qd"][0][0]["qname"] == "b.example."
+    dhcp = await call("craft", layers=[{"layer": "IP"}, {"layer": "UDP", "sport": 68, "dport": 67}, {"layer": "BOOTP"}, {"layer": "DHCP", "options": [["message-type", "discover"], "end"]}])
+    assert dhcp["layers"][-1]["options"][:2] == [["message-type", 1], "end"]
+
+
+async def test_craft_names_the_fields_of_a_layer():
+    with pytest.raises(ToolError, match="its fields are .*ttl"):
+        await call("craft", layers=[{"layer": "IP", "bogus": 1}])
+
+
 async def test_pcap_round_trip(captures):
-    assert (await call("pcap_write", pcap="t.pcap", packets=[SYN, SYN]))["written"] == 2
-    assert (captures / "t.pcap").exists()
+    scapy.wrpcap(str(captures / "t.pcap"), [server.raw.build(SYN)] * 2)
     out = await call("pcap_read", pcap="t.pcap", offset=1, detail=True)
     assert out["total"] == 2 and len(out["packets"]) == 1
     pkt = out["packets"][0]
@@ -115,7 +131,7 @@ async def test_decode(talk):
     pkt = await call("decode", pcap=talk, index=2)
     assert [l["layer"] for l in pkt["layers"]] == ["Ether", "IP", "TCP"] and pkt["layers"][2]["dport"] == 80
     name = await call("decode", hex="0509726561707200", first_layer="EIR_Hdr")
-    assert name["layers"][1] == {"layer": "EIR_CompleteLocalName", "local_name": "hex:" + b"reap".hex()}
+    assert name["layers"][1] == {"layer": "EIR_CompleteLocalName", "local_name": "reap"}
     for bad in ({}, {"pcap": talk, "hex": "00"}, {"pcap": talk, "index": 5}, {"hex": "0"}, {"hex": "00", "first_layer": "conf"}):
         with pytest.raises(ToolError):
             await call("decode", **bad)
@@ -139,7 +155,7 @@ async def test_iface_list():
 
 async def test_arp_scan_rejects_huge_networks():
     with pytest.raises(ToolError):
-        await call("arp_scan", network="10.0.0.0/8")
+        await call("arp_scan", network="10.0.0.0/19")
 
 
 def test_vendor():
@@ -428,16 +444,9 @@ async def test_ssdp_scan(heard):
         await call("ssdp_scan", target="x\r\nHOST: evil")
 
 
-async def test_ndp_scan(heard):
-    _, batches = heard
-    echo = scapy.Ether(src="b8:27:eb:00:00:01") / scapy.IPv6(src="fe80::1", dst="fe80::2") / scapy.ICMPv6EchoReply()
-    batches.append([echo, echo])
-    assert await call("ndp_scan") == {"count": 1, "hosts": [{"ip": "fe80::1", "mac": "b8:27:eb:00:00:01", "vendor": "Raspberry Pi Foundation"}]}
-
-
 async def test_ping_scan_rejects_huge_networks():
     with pytest.raises(ToolError):
-        await call("ping_scan", network="10.0.0.0/8")
+        await call("ping_scan", network="10.0.0.0/19")
 
 
 import errno
@@ -468,18 +477,18 @@ HEARD = [
 @pytest.fixture
 def radio(monkeypatch):
     asked = []
-    monkeypatch.setattr(bluetooth, "le_listen", lambda adapter, seconds, active, count=0: (asked.append((adapter, seconds, active, count)), HEARD)[1])
+    monkeypatch.setattr(bluetooth, "le_listen", lambda adapter, seconds, active: (asked.append((adapter, seconds, active)), HEARD)[1])
     return asked
 
 
 async def test_ble_scan_folds_adverts_into_devices_and_reads_its_own_pcap(radio):
     out = await call("ble_scan", adapter="hci0", seconds=5, save_as="ble.pcap")
-    assert radio == [("hci0", 5, True, 0)]
+    assert radio == [("hci0", 5, True)]
     assert (out["count"], out["saved"]) == (2, "ble.pcap")
     assert out["devices"] == [
-        {"address": TAG, "address_type": "random", "name": None, "rssi_dbm": -40, "connectable": False, "services": [],
+        {"address": TAG, "address_type": "random", "name": None, "signal_dbm": -40, "connectable": False, "services": [],
          "manufacturer": "Apple, Inc.", "tx_power_dbm": None, "beacon": "ibeacon", "adverts": 1},
-        {"address": SENSOR, "address_type": "public", "name": "Sensor", "rssi_dbm": -60, "connectable": True, "services": ["180f"],
+        {"address": SENSOR, "address_type": "public", "name": "Sensor", "signal_dbm": -60, "connectable": True, "services": ["180f"],
          "manufacturer": None, "tx_power_dbm": 4, "beacon": None, "adverts": 2},
     ]
     assert (await call("ble_scan", pcap="ble.pcap"))["devices"] == out["devices"]
@@ -495,22 +504,11 @@ async def test_ble_scan_reads_radio_sniffer_captures(captures):
     assert (device["address"], device["address_type"], device["name"], device["connectable"]) == (TAG, "random", "Tag", True)
 
 
-async def test_ble_capture_rows_feed_decode(radio):
-    out = await call("ble_capture", adapter="hci0", count=50, active=False)
-    assert radio == [("hci0", 10, False, 50)]
-    assert [(p["index"], p["address"], p["type"], p["rssi_dbm"]) for p in out["packets"]] == [(0, SENSOR, "adv_ind", -70), (1, SENSOR, "scan_rsp", -60), (2, TAG, "adv_nonconn_ind", -40)]
-    name = await call("decode", hex=out["packets"][1]["data"], first_layer="EIR_Hdr")
-    assert name["layers"][1]["local_name"] == "hex:" + b"Sensor".hex()
-
-
-def test_inquiry_rows():
-    hdr = lambda code: bt.HCI_Hdr(type=4) / bt.HCI_Event_Hdr(code=code)
-    ext = hdr(0x2F) / bt.HCI_Event_Extended_Inquiry_Result(num_response=1, bd_addr=TAG, device_class=0x5A020C, rssi=-50, eir_data=[eir(bt.EIR_CompleteLocalName(local_name=b"Pixel"))])
-    plain = hdr(0x22) / bt.HCI_Event_Inquiry_Result_With_Rssi(num_response=1, bd_addr=[SENSOR], page_scan_repetition_mode=[1], reserved=[0], device_class=[0x240404], clock_offset=[0], rssi=[-80])
-    assert bluetooth.inquiry_rows([bt.HCI_Hdr(bytes(p)) for p in (ext, plain, plain)]) == [
-        {"address": TAG, "name": "Pixel", "device_class": "phone", "rssi_dbm": -50},
-        {"address": SENSOR, "name": None, "device_class": "audio/video", "rssi_dbm": -80},
-    ]
+async def test_ble_scan_pcap_feeds_decode(radio):
+    await call("ble_scan", adapter="hci0", save_as="ble.pcap")
+    report = (await call("decode", pcap="ble.pcap", index=1))["layers"][-1]["reports"][0][0]
+    assert (report["addr"], report["rssi"]) == (SENSOR, -60)
+    assert report["data"][0][1] == {"layer": "EIR_CompleteLocalName", "local_name": "Sensor"}
 
 
 async def test_bt_list_and_set_power(tmp_path, monkeypatch):
