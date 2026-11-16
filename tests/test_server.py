@@ -4,7 +4,7 @@ from fastmcp.exceptions import ToolError
 
 import scapy.all as scapy
 
-from reapr import capture, probes, server, wifi
+from reapr import capture, discover, probes, server, wifi
 
 SYN = [{"layer": "Ether"}, {"layer": "IP", "dst": "192.0.2.1"}, {"layer": "TCP", "dport": 80, "flags": "S"}]
 
@@ -26,6 +26,7 @@ async def test_tools_are_exposed():
     assert names == {
         "iface_list", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
         "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan",
+        "ping_scan", "ndp_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
         "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "decode",
         "craft", "send", "send_recv", "pcap_write",
     }
@@ -322,3 +323,88 @@ def test_run_reports_failures():
         wifi.run("false")
     with pytest.raises(ValueError, match="not installed"):
         wifi.run("no-such-command-reapr")
+
+
+@pytest.fixture
+def heard(monkeypatch):
+    """Replace the send-and-listen step: each call records the question and returns the next canned batch of replies."""
+    asked, batches = [], []
+
+    def fake_ask(pkt, filter, timeout, iface, layer2=False):
+        asked.append(pkt)
+        return [type(r)(bytes(r)) for r in batches.pop(0)]
+
+    monkeypatch.setattr(discover, "ask", fake_ask)
+    return asked, batches
+
+
+def mdns_reply(src, an, ar=()):
+    return scapy.Ether() / scapy.IP(src=src, dst=discover.MDNS) / scapy.UDP(sport=5353, dport=5353) / scapy.DNS(qr=1, aa=1, an=list(an), ar=list(ar))
+
+
+async def test_mdns_scan_browses_every_type_it_finds(heard):
+    asked, batches = heard
+    ptr = lambda name, target: scapy.DNSRR(rrname=name, type="PTR", rdata=target)
+    batches.append([mdns_reply("10.0.0.5", [ptr(discover.BROWSE, "_http._tcp.local")]), mdns_reply("10.0.0.6", [ptr(discover.BROWSE, "_ipp._tcp.local")])])
+    batches.append([
+        mdns_reply("10.0.0.5", [ptr("_http._tcp.local", "web._http._tcp.local")], [
+            scapy.DNSRRSRV(rrname="web._http._tcp.local", target="pi.local", port=80),
+            scapy.DNSRR(rrname="web._http._tcp.local", type="TXT", rdata=[b"path=/", b"v=1"]),
+            scapy.DNSRR(rrname="pi.local", type="A", rdata="10.0.0.50"),
+        ]),
+        mdns_reply("10.0.0.6", [ptr("_ipp._tcp.local", "Laser._ipp._tcp.local")]),
+    ])
+    out = await call("mdns_scan")
+    assert [q.qname for q in asked[1][scapy.DNS].qd] == [b"_http._tcp.local.", b"_ipp._tcp.local."]
+    assert out == {"count": 2, "services": [
+        {"ip": "10.0.0.50", "name": "web._http._tcp.local", "service": "_http._tcp", "host": "pi.local", "port": 80, "info": {"path": "/", "v": "1"}},
+        {"ip": "10.0.0.6", "name": "Laser._ipp._tcp.local", "service": "_ipp._tcp", "host": None, "port": None, "info": {}},
+    ]}
+
+
+async def test_mdns_query(heard):
+    _, batches = heard
+    batches.append([mdns_reply("10.0.0.5", [scapy.DNSRR(rrname="pi.local", type="A", ttl=120, rdata="10.0.0.5"), scapy.DNSRR(rrname="other.local", type="A", rdata="10.0.0.9")])])
+    assert await call("mdns_query", name="pi.local") == {"rcode": "ok", "answers": [{"name": "pi.local.", "type": "A", "ttl": 120, "data": "10.0.0.5", "ip": "10.0.0.5"}]}
+    batches.append([])
+    assert await call("mdns_query", name="gone.local") == {"rcode": "timeout", "answers": []}
+
+
+async def test_dhcp_scan_lists_each_server_once(heard, monkeypatch):
+    asked, batches = heard
+    monkeypatch.setattr(scapy, "get_if_hwaddr", lambda iface: "02:00:00:00:00:aa")
+    monkeypatch.setattr(discover.random, "getrandbits", lambda bits: 7)
+
+    def offer(server, xid=7, kind="offer"):
+        opts = [("message-type", kind), ("server_id", server), ("subnet_mask", "255.255.255.0"), ("router", "10.0.0.1"), ("name_server", "10.0.0.1", "1.1.1.1"), ("domain", b"lan"), ("lease_time", 3600), "end"]
+        return scapy.Ether(src="02:00:00:00:00:01") / scapy.IP(src=server, dst="255.255.255.255") / scapy.UDP(sport=67, dport=68) / scapy.BOOTP(op=2, yiaddr="10.0.0.77", xid=xid) / scapy.DHCP(options=opts)
+
+    batches.append([offer("10.0.0.1"), offer("10.0.0.1"), offer("10.0.0.2"), offer("10.0.0.3", xid=8), offer("10.0.0.4", kind="ack")])
+    out = await call("dhcp_scan")
+    assert asked[0][scapy.DHCP].options[0] == ("message-type", "discover") and asked[0][scapy.BOOTP].xid == 7
+    assert [s["ip"] for s in out["servers"]] == ["10.0.0.1", "10.0.0.2"]
+    assert out["servers"][0] == {"ip": "10.0.0.1", "mac": "02:00:00:00:00:01", "offered_ip": "10.0.0.77", "netmask": "255.255.255.0", "router": "10.0.0.1", "dns": ["10.0.0.1", "1.1.1.1"], "domain": "lan", "lease_seconds": 3600}
+
+
+async def test_ssdp_scan(heard):
+    asked, batches = heard
+    reply = lambda src, body: scapy.Ether() / scapy.IP(src=src) / scapy.UDP(sport=1900) / scapy.Raw(body.encode())
+    found = "HTTP/1.1 200 OK\r\nSERVER: Linux UPnP/1.0\r\nST: upnp:rootdevice\r\nUSN: uuid:1::upnp:rootdevice\r\nLocation: http://10.0.0.1:5000/desc.xml\r\n\r\n"
+    batches.append([reply("10.0.0.1", found), reply("10.0.0.1", found), reply("10.0.0.8", "NOTIFY * HTTP/1.1\r\nNT: x\r\n\r\n")])
+    out = await call("ssdp_scan", target="upnp:rootdevice")
+    assert b"ST: upnp:rootdevice\r\n" in bytes(asked[0][scapy.Raw]) and asked[0][scapy.UDP].dport == 1900
+    assert out == {"count": 1, "devices": [{"ip": "10.0.0.1", "server": "Linux UPnP/1.0", "st": "upnp:rootdevice", "usn": "uuid:1::upnp:rootdevice", "location": "http://10.0.0.1:5000/desc.xml"}]}
+    with pytest.raises(ToolError):
+        await call("ssdp_scan", target="x\r\nHOST: evil")
+
+
+async def test_ndp_scan(heard):
+    _, batches = heard
+    echo = scapy.Ether(src="b8:27:eb:00:00:01") / scapy.IPv6(src="fe80::1", dst="fe80::2") / scapy.ICMPv6EchoReply()
+    batches.append([echo, echo])
+    assert await call("ndp_scan") == {"count": 1, "hosts": [{"ip": "fe80::1", "mac": "b8:27:eb:00:00:01", "vendor": "Raspberry Pi Foundation"}]}
+
+
+async def test_ping_scan_rejects_huge_networks():
+    with pytest.raises(ToolError):
+        await call("ping_scan", network="10.0.0.0/8")

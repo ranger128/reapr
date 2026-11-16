@@ -1,6 +1,6 @@
 # Tool design: verbs, names and shapes
 
-Status: **in progress**. Build steps 1 (renames and result shapes) and 2 (pcap tools) are done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
+Status: **in progress**. Build steps 1 (renames and result shapes), 2 (pcap tools) and 3 (wired discovery) are done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
 
 ## Goals
 
@@ -81,9 +81,9 @@ The row types that tools share:
 {"index": 0, "time": 1763266246.1, "src": "192.168.1.20", "dst": "1.1.1.1", "proto": "udp",
  "sport": 51000, "dport": 53, "length": 74, "summary": "Ether / IP / UDP / DNS Qry ..."}
 
-// service row: mdns_scan, ssdp_scan
+// service row: mdns_scan
 {"ip": "192.168.1.30", "name": "Living Room._airplay._tcp.local", "service": "_airplay._tcp",
- "port": 7000, "info": {"model": "AppleTV6,2"}}
+ "host": "Living-Room.local", "port": 7000, "info": {"model": "AppleTV6,2"}}
 ```
 
 Errors are plain messages that name the next tool to call, as today (`wlan1 is not in monitor mode; switch it with wifi_set_mode first`).
@@ -108,11 +108,11 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | Tool | Signature | Returns | Sends? |
 | --- | --- | --- | --- |
 | `arp_scan` | `(network, timeout=2, iface?)` | `hosts[]`: `ip, mac, vendor`. | Yes |
-| `ndp_scan` **new** | `(iface, timeout=2)` | `hosts[]`: `ip` (IPv6), `mac, vendor`. Pings the all-nodes address, the IPv6 counterpart of `arp_scan`. | Yes |
-| `ping_scan` **new** | `(network, timeout=2)` | `hosts[]`: `ip, rtt_ms, ttl`. For routed subnets where ARP cannot reach. | Yes |
-| `dhcp_scan` **new** | `(iface, timeout=5)` | `servers[]`: `ip, mac, offered_ip, netmask, router, dns, domain, lease_seconds`. Sends one DISCOVER and never takes the lease. Two rows means two DHCP servers on the segment. | Yes |
-| `mdns_scan` **new** | `(service?, timeout=3, iface?)` | `services[]`: service rows. Without `service` it first asks which service types exist, then browses each. | Yes |
-| `ssdp_scan` **new** | `(target="ssdp:all", timeout=3, iface?)` | `devices[]`: `ip, server, st, usn, location`. Finds UPnP devices such as routers, TVs and printers. | Yes |
+| `ndp_scan` | `(timeout=2, iface?)` | `hosts[]`: `ip` (IPv6), `mac, vendor`. Pings the all-nodes address, the IPv6 counterpart of `arp_scan`. | Yes |
+| `ping_scan` | `(network, timeout=2)` | `hosts[]`: `ip, rtt_ms, ttl`. For routed subnets where ARP cannot reach. | Yes |
+| `dhcp_scan` | `(timeout=5, iface?)` | `servers[]`: `ip, mac, offered_ip, netmask, router, dns, domain, lease_seconds`. Sends one DISCOVER and never takes the lease. Two rows means two DHCP servers on the segment. | Yes |
+| `mdns_scan` | `(service?, timeout=3, iface?)` | `services[]`: service rows. Without `service` it first asks which service types exist, then browses each. | Yes |
+| `ssdp_scan` | `(target="ssdp:all", timeout=3, iface?)` | `devices[]`: `ip, server, st, usn, location`. Finds UPnP devices such as routers, TVs and printers. | Yes |
 | `wifi_scan` | `(iface? \| pcap?, seconds=10, channels?, save_as?)` | `access_points[]`: `ssid, bssid, channel, signal_dbm, encryption`. New `channels` list makes it hop instead of needing a call per channel. | No |
 | `wifi_client_scan` **new** | `(iface? \| pcap?, seconds=30, channels?, bssid?, save_as?)` | `clients[]`: `mac, vendor, bssid` (the network it is on, or null), `probed_ssids[], signal_dbm, frames`. | No |
 | `ble_scan` **new** | `(adapter? \| pcap?, seconds=10, active=true, save_as?)` | `devices[]`: `address, address_type, name, rssi_dbm, connectable, services[], manufacturer, tx_power_dbm, beacon, adverts`. | Yes, unless `active=false` |
@@ -132,7 +132,7 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | Tool | Signature | Returns |
 | --- | --- | --- |
 | `dns_query` | `(name, type="A", server="1.1.1.1", timeout=2)` | `server, rcode, answers[]`: `name, type, ttl, data`. |
-| `mdns_query` **new** | `(name, type="A", timeout=2, iface?)` | Same shape as `dns_query`, for `.local` names. `answers[]` gains `ip`, the responder. |
+| `mdns_query` | `(name, type="A", timeout=2, iface?)` | Same shape as `dns_query`, for `.local` names. `answers[]` gains `ip`, the responder. |
 
 ### Capture
 
@@ -165,7 +165,7 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 
 ```
 iface_list  ->  arp_scan(network)  ->  tcp_probe(host=ip, ports)        find hosts, then their services
-dhcp_scan(iface)  ->  dns_query(name, server=dns)                        check what the network hands out
+dhcp_scan         ->  dns_query(name, server=dns)                        check what the network hands out
 mdns_scan  +  ssdp_scan  ->  tcp_probe(host=ip, ports=[port])            inventory smart devices
 capture(save_as)  ->  pcap_stats  ->  pcap_flows  ->  pcap_filter  ->  pcap_read  ->  decode(pcap, index)
 wifi_list  ->  wifi_set_mode(monitor)  ->  wifi_scan(channels)  ->  wifi_client_scan(bssid)  ->  wifi_set_mode(managed)
@@ -228,7 +228,7 @@ Suggested build order, one PR each:
 
 1. Renames and result shapes for the existing tools. **Done.**
 2. Pcap tools: `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `decode`. **Done.**
-3. Wired discovery: `ping_scan`, `ndp_scan`, `dhcp_scan`, `mdns_scan`, `mdns_query`, `ssdp_scan`.
+3. Wired discovery: `ping_scan`, `ndp_scan`, `dhcp_scan`, `mdns_scan`, `mdns_query`, `ssdp_scan`. **Done.**
 4. WiFi: `channels` and `pcap` on `wifi_scan`, then `wifi_client_scan`.
 5. Bluetooth: `bt_list`, `bt_set_power`, `ble_scan`, `ble_capture`, `bt_scan`.
 
