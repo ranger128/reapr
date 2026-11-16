@@ -115,7 +115,7 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | `ssdp_scan` **new** | `(target="ssdp:all", timeout=3, iface?)` | `devices[]`: `ip, server, st, usn, location`. Finds UPnP devices such as routers, TVs and printers. | Yes |
 | `wifi_scan` | `(iface? \| pcap?, seconds=10, channels?, save_as?)` | `access_points[]`: `ssid, bssid, channel, signal_dbm, encryption`. New `channels` list makes it hop instead of needing a call per channel. | No |
 | `wifi_client_scan` **new** | `(iface? \| pcap?, seconds=30, channels?, bssid?, save_as?)` | `clients[]`: `mac, vendor, bssid` (the network it is on, or null), `probed_ssids[], signal_dbm, frames`. | No |
-| `ble_scan` **new** | `(adapter? \| pcap?, seconds=10, active=false, save_as?)` | `devices[]`: `address, address_type, name, rssi_dbm, connectable, services[], manufacturer, tx_power_dbm, beacon, adverts`. | Only with `active` |
+| `ble_scan` **new** | `(adapter? \| pcap?, seconds=10, active=true, save_as?)` | `devices[]`: `address, address_type, name, rssi_dbm, connectable, services[], manufacturer, tx_power_dbm, beacon, adverts`. | Yes, unless `active=false` |
 | `bt_scan` **new** | `(adapter, seconds=10)` | `devices[]`: `address, name, device_class, rssi_dbm`. Classic Bluetooth inquiry, which finds only devices set to discoverable. | Yes |
 
 ### Probe: test named targets
@@ -139,7 +139,7 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | Tool | Signature | Returns |
 | --- | --- | --- |
 | `capture` (renamed from `sniff`) | `(seconds=10, count=100, filter?, iface?, save_as?, detail=false)` | `count, saved, packets[]`. On a monitor-mode interface the rows are 802.11 frames and gain `channel` and `signal_dbm`, with `src`/`dst` as MACs. |
-| `ble_capture` **new** | `(adapter, seconds=10, count=100, active=false, save_as?, detail=false)` | `count, saved, packets[]`: one row per advertisement heard, undeduplicated, with `address, rssi_dbm, type, data` (hex). |
+| `ble_capture` **new** | `(adapter, seconds=10, count=100, active=true, save_as?, detail=false)` | `count, saved, packets[]`: one row per advertisement heard, undeduplicated, with `address, rssi_dbm, type, data` (hex). |
 
 ### Pcap analysis
 
@@ -237,7 +237,5 @@ Suggested build order, one PR each:
 1. **Renames.** The seven existing names change now, while the tool list is small.
 2. **`capture`**, not `sniff`.
 3. **Raw tools on radios.** `send` and `send_recv` do not special-case monitor-mode interfaces. They are escape hatches and stay general.
-
-## Open questions
-
-1. **`ble_scan` default.** Passive transmits nothing but sees only the advertisement itself, so many devices show up without a name. Active also sends a scan request to each advertiser, as a phone does, and gets the scan response where most names live. Recommended: passive by default, `active=true` to opt in.
+4. **`ble_scan` is active by default.** It is the general case and returns device names. `active=false` listens only.
+5. **`tcp_probe` and `udp_probe` stay separate.** Their states differ (`open|filtered` exists only for UDP), and a protocol noun per tool matches the rest of the list.
