@@ -12,21 +12,21 @@ reapr runs [Scapy](https://scapy.net) in a Docker container and exposes it as tw
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `interfaces` | none | Local interfaces with MAC and IP addresses, and the IPv4 routes. |
-| `arp_scan` | `network` | A row per live host on the local subnet: `ip`, `mac`. |
+| `iface_list` | none | Local interfaces with MAC and IP addresses, and the IPv4 routes. |
+| `arp_scan` | `network` | A row per live host on the local subnet: `ip`, `mac`, `vendor`. |
 | `ping` | `host`, `count` | `alive`, plus a row per reply: `seq`, `ttl`, `rtt_ms`. |
-| `tcp_probe` | `host`, `ports` | A row per port: `port`, `state` (`open`, `closed` or `filtered`). |
-| `udp_probe` | `host`, `ports` | A row per port: `port`, `state` (`open`, `closed`, `filtered` or `open\|filtered`). |
+| `tcp_probe` | `host`, `ports` | A row per port: `port`, `proto`, `state` (`open`, `closed` or `filtered`). |
+| `udp_probe` | `host`, `ports` | A row per port: `port`, `proto`, `state` (`open`, `closed`, `filtered` or `open\|filtered`). |
 | `dns_query` | `name`, `type`, `server` | `rcode`, plus a row per record: `name`, `type`, `ttl`, `data`. |
 | `traceroute` | `host`, `max_hops`, `tcp_port` | `reached`, plus a row per hop: `ttl`, `ip`, `rtt_ms`. |
-| `wifi_interfaces` | none | A row per wireless interface: `name`, `phy`, `mac`, `mode`, `channel`, `monitor_capable`. |
-| `set_wifi_mode` | `interface`, `mode` | Switches the interface to `managed` or `monitor` mode. |
-| `set_wifi_channel` | `interface`, `channel` | Tunes a monitor-mode interface to a channel. |
-| `wifi_scan` | `interface`, `seconds` | A row per nearby WiFi access point: `ssid`, `bssid`, `channel`, `signal_dbm`, `encryption`. Receive-only. |
-| `sniff` | `count`, `timeout`, `filter`, `save_as` | A row per packet: `time`, `src`, `dst`, `sport`, `dport`, `length`, `summary`. |
-| `read_pcap` | `name`, `offset`, `limit` | The same packet rows, read from a saved capture. |
+| `wifi_list` | none | A row per wireless interface: `name`, `phy`, `mac`, `mode`, `channel`, `monitor_capable`. |
+| `wifi_set_mode` | `iface`, `mode` | Switches the interface to `managed` or `monitor` mode. |
+| `wifi_set_channel` | `iface`, `channel` | Tunes a monitor-mode interface to a channel. |
+| `wifi_scan` | `iface`, `seconds` | A row per nearby WiFi access point: `ssid`, `bssid`, `channel`, `signal_dbm`, `encryption`. Receive-only. |
+| `capture` | `seconds`, `count`, `filter`, `save_as` | A row per packet: `index`, `time`, `src`, `dst`, `proto`, `sport`, `dport`, `length`, `summary`. |
+| `pcap_read` | `pcap`, `offset`, `limit` | The same packet rows, read from a saved capture. |
 
-Most tools also take a `timeout`, and the capture and ARP tools take an `iface`. The results chain: `interfaces` gives the subnet for `arp_scan`, its `ip` values feed `ping` and `tcp_probe`, and a `sniff` saved with `save_as` is read back with `read_pcap`.
+Most tools also take a `timeout`, and the capture and ARP tools take an `iface`. Tools are named `<noun>_<verb>`, and the full design is in [docs/tools.md](docs/tools.md). The results chain: `iface_list` gives the subnet for `arp_scan`, its `ip` values feed `ping` and `tcp_probe`, and a `capture` saved with `save_as` is read back with `pcap_read`.
 
 ### WiFi scanning
 
@@ -34,9 +34,9 @@ Most tools also take a `timeout`, and the capture and ARP tools take an `iface`.
 
 It needs a wireless adapter that supports monitor mode. Many built-in laptop cards do not; USB adapters with Atheros, MediaTek or Realtek monitor-capable chipsets usually do. The supporting tools do the setup:
 
-1. `wifi_interfaces` shows each wireless interface, its current mode and channel, and whether it is `monitor_capable`.
-2. `set_wifi_mode` with `mode: "monitor"` switches the adapter over. This disconnects it from its WiFi network until you set it back to `managed`, so use a spare adapter rather than the one carrying your connection.
-3. `set_wifi_channel` tunes the radio. A radio hears one channel at a time, so scan channels 1, 6 and 11 for 2.4 GHz, and 36, 40, 44, 48 and 149 to 165 for 5 GHz, to build the full list.
+1. `wifi_list` shows each wireless interface, its current mode and channel, and whether it is `monitor_capable`.
+2. `wifi_set_mode` with `mode: "monitor"` switches the adapter over. This disconnects it from its WiFi network until you set it back to `managed`, so use a spare adapter rather than the one carrying your connection.
+3. `wifi_set_channel` tunes the radio. A radio hears one channel at a time, so scan channels 1, 6 and 11 for 2.4 GHz, and 36, 40, 44, 48 and 149 to 165 for 5 GHz, to build the full list.
 4. `wifi_scan` listens on the current channel.
 
 With `--network host` and `NET_ADMIN`, as in the commands below, the container sees and can configure the host's interfaces, so no extra passthrough flag is needed. If NetworkManager is running on the host it may switch the adapter back to managed; tell it to leave the adapter alone with `nmcli device set wlan1 managed no`. On Docker Desktop for macOS and Windows the container runs in a VM that cannot see the host's wireless card, so run reapr on a Linux machine, or in a Linux VM with a USB adapter attached to it.
@@ -48,7 +48,7 @@ With `--network host` and `NET_ADMIN`, as in the commands below, the container s
 | `craft` | Builds a packet and returns its summary, hex and fields without sending it. |
 | `send` | Sends a custom packet at layer 3 or layer 2, with a count and interval. |
 | `send_recv` | Sends a custom packet and returns the answered and unanswered probes (Scapy `sr`/`srp`). |
-| `write_pcap` | Writes custom packets to a pcap in the captures directory. |
+| `pcap_write` | Writes custom packets to a pcap in the captures directory. |
 
 These take a packet as a JSON list of layers, outermost first. `layer` is any Scapy layer class name, and every other key is a field of that layer.
 
@@ -65,7 +65,7 @@ These take a packet as a JSON list of layers, outermost first. `layer` is any Sc
 
 ### Limits
 
-Inputs are bounded so one tool call cannot run away. Probes take at most 1000 ports, `ping` sends at most 20 requests, `arp_scan` takes a /20 or smaller, `sniff` captures at most 1000 packets, `wifi_scan` listens for at most 120 seconds, a custom packet may expand to at most 1000 packets, and timeouts are at most 300 seconds. Pcap names must be plain file names, and files never leave the captures directory.
+Inputs are bounded so one tool call cannot run away. Probes take at most 1000 ports, `ping` sends at most 20 requests, `arp_scan` takes a /20 or smaller, `capture` records at most 1000 packets, `wifi_scan` listens for at most 120 seconds, a custom packet may expand to at most 1000 packets, and timeouts are at most 300 seconds. Pcap names must be plain file names, and files never leave the captures directory.
 
 ## Quick start
 
@@ -116,7 +116,7 @@ The server listens on `http://127.0.0.1:8000/mcp`. Change the bind address and p
 
 - **Host networking** lets Scapy see and use the host's real interfaces. This works on Linux. On Docker Desktop for macOS and Windows, "host" is the Docker VM, so the container will not see your LAN directly.
 - **`NET_RAW` and `NET_ADMIN`** are the capabilities Scapy needs for raw sockets and promiscuous capture. The container needs no other privileges.
-- **`./captures`** is mounted at `/captures`. Pcaps saved by `sniff` and `write_pcap` appear there, and `read_pcap` reads from it.
+- **`./captures`** is mounted at `/captures`. Pcaps saved by `capture` and `pcap_write` appear there, and `pcap_read` reads from it.
 
 ## Development
 
@@ -124,9 +124,9 @@ The project is a small Python package managed with [uv](https://docs.astral.sh/u
 
 ```
 src/reapr/app.py       the MCP app and shared parameter types
-src/reapr/probes.py    simple tools: interfaces, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute
-src/reapr/capture.py   sniff, read_pcap, write_pcap
-src/reapr/wifi.py      wifi_interfaces, set_wifi_mode, set_wifi_channel, wifi_scan
+src/reapr/probes.py    simple tools: iface_list, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute
+src/reapr/capture.py   capture, pcap_read, pcap_write
+src/reapr/wifi.py      wifi_list, wifi_set_mode, wifi_set_channel, wifi_scan
 src/reapr/raw.py       advanced tools: craft, send, send_recv
 src/reapr/server.py    entry point
 tests/                 unit tests

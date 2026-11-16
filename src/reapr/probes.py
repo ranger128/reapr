@@ -50,6 +50,12 @@ def _text(value: Any) -> Any:
     return value if isinstance(value, (int, float, str)) else str(value)
 
 
+def vendor(mac: str) -> str | None:
+    """Manufacturer for a MAC address from its prefix, or None when unknown."""
+    name = scapy.conf.manufdb._get_manuf(mac)
+    return None if name.lower() == mac.lower() else name
+
+
 def dns_answers(reply: Packet) -> list[dict[str, Any]]:
     """Flatten the answer section of a DNS reply."""
     rows = []
@@ -67,7 +73,7 @@ def dns_answers(reply: Packet) -> list[dict[str, Any]]:
 
 
 @mcp.tool
-def interfaces() -> dict[str, Any]:
+def iface_list() -> dict[str, Any]:
     """List this machine's network interfaces and IPv4 routes. Call this first to learn the local addresses and subnets.
 
     Returns `default` (the interface used when a tool's `iface` is unset), `interfaces` with name, mac, ipv4 and ipv6, and `routes`.
@@ -86,15 +92,16 @@ def interfaces() -> dict[str, Any]:
 
 
 @mcp.tool
-def arp_scan(network: Annotated[str, Field(description="IPv4 address or CIDR on a directly connected subnet, e.g. 192.168.1.0/24 (/20 or smaller)")], timeout: Timeout = 2, iface: Iface = None) -> list[dict[str, str]]:
+def arp_scan(network: Annotated[str, Field(description="IPv4 address or CIDR on a directly connected subnet, e.g. 192.168.1.0/24 (/20 or smaller)")], timeout: Timeout = 2, iface: Iface = None) -> dict[str, Any]:
     """Find live hosts on the local subnet with ARP. Works only for subnets this machine is directly attached to.
 
-    Returns one row per host that answered: ip and mac.
+    Returns count and one host row per host that answered: ip, mac and vendor (from the MAC prefix, null when unknown).
     """
     if ipaddress.ip_network(network, strict=False).num_addresses > MAX_PACKETS * 4:
         raise ValueError("network too large; scan a /20 or smaller")
     ans, _ = scapy.arping(network, timeout=timeout, verbose=False, **on(iface))
-    return [{"ip": r.psrc, "mac": r.hwsrc} for _, r in ans]
+    hosts = [{"ip": r.psrc, "mac": r.hwsrc, "vendor": vendor(r.hwsrc)} for _, r in ans]
+    return {"count": len(hosts), "hosts": hosts}
 
 
 @mcp.tool
@@ -112,31 +119,33 @@ def ping(host: Host, count: Annotated[int, Field(ge=1, le=20)] = 3, timeout: Tim
 
 
 @mcp.tool
-def tcp_probe(host: Host, ports: Ports, timeout: Timeout = 2) -> list[dict[str, Any]]:
+def tcp_probe(host: Host, ports: Ports, timeout: Timeout = 2) -> dict[str, Any]:
     """Check which TCP ports are open on one host by sending a SYN to each (a half-open scan).
 
-    Returns one row per port, in the order given: port and state.
+    Returns ip and one port row per port, in the order given: port, proto and state.
     state is "open" (SYN-ACK), "closed" (RST) or "filtered" (no reply or an ICMP error).
     """
-    probe = scapy.IP(dst=resolve(host)) / scapy.TCP(sport=random.randrange(1024, 65536), dport=ports, flags="S")
+    ip = resolve(host)
+    probe = scapy.IP(dst=ip) / scapy.TCP(sport=random.randrange(1024, 65536), dport=ports, flags="S")
     ans, _ = scapy.sr(probe, timeout=timeout, verbose=False)
     replies = {s.dport: r for s, r in ans}
-    return [{"port": p, "state": tcp_state(replies.get(p))} for p in ports]
+    return {"ip": ip, "ports": [{"port": p, "proto": "tcp", "state": tcp_state(replies.get(p))} for p in ports]}
 
 
 @mcp.tool
-def udp_probe(host: Host, ports: Ports, timeout: Timeout = 2) -> list[dict[str, Any]]:
+def udp_probe(host: Host, ports: Ports, timeout: Timeout = 2) -> dict[str, Any]:
     """Check UDP ports on one host by sending an empty datagram to each.
 
-    Returns one row per port, in the order given: port and state.
+    Returns ip and one port row per port, in the order given: port, proto and state.
     state is "open" (a UDP reply), "closed" (ICMP port unreachable), "filtered" (another ICMP error)
     or "open|filtered" (no reply, which is the usual result for an open port that ignores empty datagrams).
     Hosts rate-limit ICMP errors, so probe a few ports at a time for reliable "closed" results.
     """
-    probe = scapy.IP(dst=resolve(host)) / scapy.UDP(sport=random.randrange(1024, 65536), dport=ports)
+    ip = resolve(host)
+    probe = scapy.IP(dst=ip) / scapy.UDP(sport=random.randrange(1024, 65536), dport=ports)
     ans, _ = scapy.sr(probe, timeout=timeout, verbose=False)
     replies = {s.dport: r for s, r in ans}
-    return [{"port": p, "state": udp_state(replies.get(p))} for p in ports]
+    return {"ip": ip, "ports": [{"port": p, "proto": "udp", "state": udp_state(replies.get(p))} for p in ports]}
 
 
 @mcp.tool
