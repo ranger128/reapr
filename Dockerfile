@@ -4,6 +4,8 @@ FROM python:3.13-slim
 # The WiFi tools use iw and ip to read and set an interface's mode and channel.
 RUN apt-get update && apt-get install -y --no-install-recommends libpcap-dev iw iproute2 && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir uv
+# Only started when TS_AUTHKEY is set.
+COPY --from=tailscale/tailscale:stable /usr/local/bin/tailscaled /usr/local/bin/tailscale /usr/local/bin/
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
@@ -12,6 +14,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 RUN uv sync --frozen --no-dev
 
+COPY docker-entrypoint.sh /usr/local/bin/
+
 ENV REAPR_CAPTURES=/captures
 VOLUME /captures
-ENTRYPOINT ["/app/.venv/bin/reapr"]
+ENTRYPOINT ["docker-entrypoint.sh"]

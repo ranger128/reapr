@@ -1,4 +1,5 @@
 # Runs reapr as a streamable HTTP server on http://127.0.0.1:8000/mcp.
+# Set TS_AUTHKEY in .env or the environment to also join your tailnet.
 services:
   reapr:
     build: .
@@ -6,5 +7,14 @@ services:
     command: ["--http"]
     network_mode: host
     cap_add: [NET_RAW, NET_ADMIN]
+    environment:
+      - TS_AUTHKEY
+      - TS_HOSTNAME
+    devices:
+      - /dev/net/tun
     volumes:
       - ./captures:/captures
+      - tailscale:/var/lib/tailscale
+
+volumes:
+  tailscale:
