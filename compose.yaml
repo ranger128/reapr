@@ -1,0 +1,10 @@
+# Runs reapr as a streamable HTTP server on http://127.0.0.1:8000/mcp.
+services:
+  reapr:
+    build: .
+    image: reapr
+    command: ["--http"]
+    network_mode: host
+    cap_add: [NET_RAW, NET_ADMIN]
+    volumes:
+      - ./captures:/captures
