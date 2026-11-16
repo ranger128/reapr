@@ -15,3 +15,5 @@ jobs:
       - run: docker build -t reapr .
       - name: Server starts in the image
         run: docker run --rm reapr --help
+      - name: Image Python has Bluetooth sockets
+        run: docker run --rm --entrypoint /app/.venv/bin/python reapr -c "import socket; socket.AF_BLUETOOTH, socket.BTPROTO_HCI"

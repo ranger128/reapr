@@ -1,6 +1,6 @@
 # Tool design: verbs, names and shapes
 
-Status: **in progress**. Build steps 1 (renames and result shapes), 2 (pcap tools), 3 (wired discovery) and 4 (WiFi) are done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
+Status: **built**. All 34 tools exist. The Bluetooth and WiFi tools have not yet been run on real hardware. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
 
 ## Goals
 
@@ -90,7 +90,7 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 
 ## The tool list
 
-34 tools. **New** marks tools that do not exist yet, and **renamed** marks existing ones whose name changes to fit the rule.
+34 tools. **Renamed** marks tools whose name changed to fit the rule.
 
 ### Local adapters
 
@@ -100,8 +100,8 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | `wifi_list` (renamed from `wifi_interfaces`) | `()` | `interfaces[]`: `name, phy, mac, mode, channel, monitor_capable`. |
 | `wifi_set_mode` (renamed from `set_wifi_mode`) | `(iface, mode: managed\|monitor)` | `iface, mode`. |
 | `wifi_set_channel` (renamed from `set_wifi_channel`) | `(iface, channel)` | `iface, channel`. |
-| `bt_list` **new** | `()` | `adapters[]`: `adapter, address, powered, le_capable, bt_version, manufacturer`. |
-| `bt_set_power` **new** | `(adapter, on: bool)` | `adapter, powered`. |
+| `bt_list` | `()` | `adapters[]`: `adapter, address, powered, le_capable`. |
+| `bt_set_power` | `(adapter, on: bool)` | `adapter, powered`. |
 
 ### Scan: find things
 
@@ -115,8 +115,8 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | `ssdp_scan` | `(target="ssdp:all", timeout=3, iface?)` | `devices[]`: `ip, server, st, usn, location`. Finds UPnP devices such as routers, TVs and printers. | Yes |
 | `wifi_scan` | `(iface? \| pcap?, seconds=10, channels?, save_as?)` | `access_points[]`: `ssid, bssid, channel, signal_dbm, encryption`. `channels` makes it hop instead of needing a call per channel. | No |
 | `wifi_client_scan` | `(iface? \| pcap?, seconds=30, channels?, bssid?, save_as?)` | `clients[]`: `mac, vendor, bssid` (the network it is on, or null), `probed_ssids[], signal_dbm, frames`. | No |
-| `ble_scan` **new** | `(adapter? \| pcap?, seconds=10, active=true, save_as?)` | `devices[]`: `address, address_type, name, rssi_dbm, connectable, services[], manufacturer, tx_power_dbm, beacon, adverts`. | Yes, unless `active=false` |
-| `bt_scan` **new** | `(adapter, seconds=10)` | `devices[]`: `address, name, device_class, rssi_dbm`. Classic Bluetooth inquiry, which finds only devices set to discoverable. | Yes |
+| `ble_scan` | `(adapter? \| pcap?, seconds=10, active=true, save_as?)` | `devices[]`: `address, address_type, name, rssi_dbm, connectable, services[], manufacturer, tx_power_dbm, beacon, adverts`. | Yes, unless `active=false` |
+| `bt_scan` | `(adapter, seconds=10)` | `devices[]`: `address, name, device_class, rssi_dbm`. Classic Bluetooth inquiry, which finds only devices set to discoverable. | Yes |
 
 ### Probe: test named targets
 
@@ -139,7 +139,7 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | Tool | Signature | Returns |
 | --- | --- | --- |
 | `capture` (renamed from `sniff`) | `(seconds=10, count=100, filter?, iface?, save_as?, detail=false)` | `count, saved, packets[]`. On a monitor-mode interface the rows are 802.11 frames and gain `channel` and `signal_dbm`, with `src`/`dst` as MACs. |
-| `ble_capture` **new** | `(adapter, seconds=10, count=100, active=true, save_as?, detail=false)` | `count, saved, packets[]`: one row per advertisement heard, undeduplicated, with `address, rssi_dbm, type, data` (hex). |
+| `ble_capture` | `(adapter, seconds=10, count=100, active=true, save_as?, detail=false)` | `count, saved, packets[]`: one row per advertisement heard, undeduplicated, with `address, rssi_dbm, type, data` (hex). |
 
 ### Pcap analysis
 
@@ -178,8 +178,8 @@ bt_list  ->  ble_scan(save_as)  ->  ble_scan(pcap)  /  decode(pcap, index)
 
 Scapy speaks **HCI**, the command protocol between the operating system and the Bluetooth controller chip. It opens the adapter with a raw socket, sends commands and reads events. That gives reapr:
 
-- **Adapter listing** (`bt_list`). Adapters come from `/sys/class/bluetooth`, and the address, version and LE support from HCI read commands.
-- **BLE advertisement discovery** (`ble_scan`, `ble_capture`). The controller is told to scan and it reports each advertisement with address, RSSI and payload. Passive scanning only listens. Active scanning also sends a scan request to each advertiser, which is what a phone does when it lists nearby devices, and it returns the extra scan-response data (often the full name). Both legacy and Bluetooth 5 extended advertising are supported in Scapy 2.8.
+- **Adapter listing** (`bt_list`). Adapters come from `/sys/class/bluetooth`, and the address, power state and LE support from the kernel.
+- **BLE advertisement discovery** (`ble_scan`, `ble_capture`). The controller is told to scan and it reports each advertisement with address, RSSI and payload. Passive scanning only listens. Active scanning also sends a scan request to each advertiser, which is what a phone does when it lists nearby devices, and it returns the extra scan-response data (often the full name). Scapy 2.8 supports both legacy and Bluetooth 5 extended advertising. reapr uses legacy scanning for now, so a device that advertises only in the extended format is missed.
 - **Advertisement decoding**. Scapy parses every standard advertising field (flags, names, service UUIDs, service data, manufacturer data, TX power, appearance) and ships decoders for iBeacon, Eddystone, AltBeacon and Exposure Notification. `ble_scan` fills its `beacon` field from those.
 - **Classic discovery** (`bt_scan`). A standard inquiry, returning address, device class, RSSI and name.
 - **Decoding sniffer captures**. Scapy has the BLE link-layer dissectors, so pcaps recorded by a dedicated sniffer (nRF Sniffer, Ubertooth, Sniffle) can be read with the pcap tools and `ble_scan(pcap=...)`.
@@ -205,7 +205,7 @@ Connecting to devices, reading GATT, pairing, and transmitting advertisements. S
 - The adapter must be powered on. If the host runs `bluetoothd` it already is, and reapr shares the adapter with it. While both use it, the host's own scanning can start or stop scanning underneath a `ble_scan`. The clean setup is a spare USB Bluetooth dongle that the host leaves alone.
 - Docker Desktop on macOS and Windows cannot reach the host's Bluetooth at all, as with WiFi monitor mode. Bluetooth tools need a Linux host.
 
-To verify on real hardware before building: that the `python:3.13-slim` image's Python has Bluetooth socket support, and that Docker's default seccomp profile allows `AF_BLUETOOTH` without extra flags.
+CI checks that the image's Python has Bluetooth socket support. Still to verify on real hardware: that Docker's default seccomp profile allows `AF_BLUETOOTH` without extra flags.
 
 ## Left for later
 
@@ -230,7 +230,7 @@ Suggested build order, one PR each:
 2. Pcap tools: `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `decode`. **Done.**
 3. Wired discovery: `ping_scan`, `ndp_scan`, `dhcp_scan`, `mdns_scan`, `mdns_query`, `ssdp_scan`. **Done.**
 4. WiFi: `channels` and `pcap` on `wifi_scan`, then `wifi_client_scan`. **Done.**
-5. Bluetooth: `bt_list`, `bt_set_power`, `ble_scan`, `ble_capture`, `bt_scan`.
+5. Bluetooth: `bt_list`, `bt_set_power`, `ble_scan`, `ble_capture`, `bt_scan`. **Done.**
 
 ## Decisions
 
