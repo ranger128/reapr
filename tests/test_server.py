@@ -24,7 +24,8 @@ async def test_tools_are_exposed():
     async with Client(server.mcp) as client:
         names = {t.name for t in await client.list_tools()}
     assert names == {
-        "interfaces", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute", "wifi_scan",
+        "interfaces", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
+        "wifi_interfaces", "set_wifi_mode", "set_wifi_channel", "wifi_scan",
         "sniff", "read_pcap", "craft", "send", "send_recv", "write_pcap",
     }
 
@@ -181,3 +182,79 @@ async def test_wifi_scan_lists_strongest_first_and_never_sends(tmp_path, monkeyp
     for bad in ("wlan0", "nope", "../wlan0mon"):
         with pytest.raises(ToolError):
             await call("wifi_scan", interface=bad)
+
+
+IW_DEV = """phy#1
+\tUnnamed/non-netdev interface
+\t\twdev 0x100000002
+\t\taddr 02:00:00:00:01:01
+\t\ttype P2P-device
+\tInterface wlan1
+\t\tifindex 4
+\t\taddr 02:00:00:00:01:00
+\t\ttype monitor
+\t\tchannel 6 (2437 MHz), width: 20 MHz (no HT), center1: 2437 MHz
+phy#0
+\tInterface wlan0
+\t\tifindex 3
+\t\taddr 02:00:00:00:00:00
+\t\tssid home
+\t\ttype managed
+"""
+PHY = "Wiphy phy{n}\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n{monitor}\tBand 1:\n\tsoftware interface modes (can always be added):\n\t\t * monitor\n"
+
+
+@pytest.fixture
+def iw(tmp_path, monkeypatch):
+    """Fake sysfs with wlan0, wlan1 and wired eth0, and record the iw/ip commands instead of running them."""
+    for name, is_wifi in (("wlan0", True), ("wlan1", True), ("eth0", False)):
+        (tmp_path / name / "phy80211").mkdir(parents=True) if is_wifi else (tmp_path / name).mkdir()
+    monkeypatch.setattr(wifi, "SYSFS", tmp_path)
+    ran = []
+
+    def fake_run(*args):
+        ran.append(" ".join(args))
+        if args == ("iw", "dev"):
+            return IW_DEV
+        if args[:2] == ("iw", "phy"):
+            return PHY.format(n=args[2][3:], monitor="\t\t * monitor\n" if args[2] == "phy1" else "")
+        return ""
+
+    monkeypatch.setattr(wifi, "run", fake_run)
+    return ran
+
+
+async def test_wifi_interfaces(iw):
+    assert (await call("wifi_interfaces"))["interfaces"] == [
+        {"name": "wlan1", "phy": "phy1", "mac": "02:00:00:00:01:00", "mode": "monitor", "channel": 6, "monitor_capable": True},
+        {"name": "wlan0", "phy": "phy0", "mac": "02:00:00:00:00:00", "mode": "managed", "channel": None, "monitor_capable": False},
+    ]
+
+
+async def test_set_wifi_mode_and_channel(iw):
+    assert await call("set_wifi_mode", interface="wlan1", mode="monitor") == {"interface": "wlan1", "mode": "monitor"}
+    assert await call("set_wifi_channel", interface="wlan1", channel=11) == {"interface": "wlan1", "channel": 11}
+    assert iw == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up", "iw dev wlan1 set channel 11"]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("set_wifi_mode", {"interface": "eth0", "mode": "monitor"}),
+    ("set_wifi_mode", {"interface": "nope", "mode": "monitor"}),
+    ("set_wifi_mode", {"interface": "wlan1", "mode": "ap"}),
+    ("set_wifi_mode", {"interface": "../wlan1", "mode": "managed"}),
+    ("set_wifi_channel", {"interface": "eth0", "channel": 6}),
+    ("set_wifi_channel", {"interface": "wlan1", "channel": 0}),
+    ("set_wifi_channel", {"interface": "-h", "channel": 6}),
+])
+async def test_wifi_setters_reject_bad_input(iw, tool, args):
+    with pytest.raises(ToolError):
+        await call(tool, **args)
+    assert iw == []
+
+
+def test_run_reports_failures():
+    assert wifi.run("true") == ""
+    with pytest.raises(ValueError, match="failed"):
+        wifi.run("false")
+    with pytest.raises(ValueError, match="not installed"):
+        wifi.run("no-such-command-reapr")

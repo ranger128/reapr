@@ -1,7 +1,8 @@
 FROM python:3.13-slim
 
 # Scapy needs libpcap to compile the BPF filters used by sniff and arp_scan.
-RUN apt-get update && apt-get install -y --no-install-recommends libpcap-dev && rm -rf /var/lib/apt/lists/*
+# The WiFi tools use iw and ip to read and set an interface's mode and channel.
+RUN apt-get update && apt-get install -y --no-install-recommends libpcap-dev iw iproute2 && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir uv
 
 WORKDIR /app
