@@ -6,9 +6,11 @@ RUN pip install --no-cache-dir uv
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
+# Dependencies first, so source edits do not rebuild that layer.
+RUN uv sync --frozen --no-dev --no-install-project
+COPY src ./src
 RUN uv sync --frozen --no-dev
-COPY server.py ./
 
 ENV REAPR_CAPTURES=/captures
 VOLUME /captures
-ENTRYPOINT ["/app/.venv/bin/python", "server.py"]
+ENTRYPOINT ["/app/.venv/bin/reapr"]
