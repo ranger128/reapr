@@ -2,7 +2,7 @@
 
 import argparse
 
-from . import capture, probes, raw  # noqa: F401  (importing registers the tools)
+from . import capture, probes, raw, wifi  # noqa: F401  (importing registers the tools)
 from .app import mcp
 
 

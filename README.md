@@ -19,10 +19,27 @@ reapr runs [Scapy](https://scapy.net) in a Docker container and exposes it as tw
 | `udp_probe` | `host`, `ports` | A row per port: `port`, `state` (`open`, `closed`, `filtered` or `open\|filtered`). |
 | `dns_query` | `name`, `type`, `server` | `rcode`, plus a row per record: `name`, `type`, `ttl`, `data`. |
 | `traceroute` | `host`, `max_hops`, `tcp_port` | `reached`, plus a row per hop: `ttl`, `ip`, `rtt_ms`. |
+| `wifi_interfaces` | none | A row per wireless interface: `name`, `phy`, `mac`, `mode`, `channel`, `monitor_capable`. |
+| `set_wifi_mode` | `interface`, `mode` | Switches the interface to `managed` or `monitor` mode. |
+| `set_wifi_channel` | `interface`, `channel` | Tunes a monitor-mode interface to a channel. |
+| `wifi_scan` | `interface`, `seconds` | A row per nearby WiFi access point: `ssid`, `bssid`, `channel`, `signal_dbm`, `encryption`. Receive-only. |
 | `sniff` | `count`, `timeout`, `filter`, `save_as` | A row per packet: `time`, `src`, `dst`, `sport`, `dport`, `length`, `summary`. |
 | `read_pcap` | `name`, `offset`, `limit` | The same packet rows, read from a saved capture. |
 
 Most tools also take a `timeout`, and the capture and ARP tools take an `iface`. The results chain: `interfaces` gives the subnet for `arp_scan`, its `ip` values feed `ping` and `tcp_probe`, and a `sniff` saved with `save_as` is read back with `read_pcap`.
+
+### WiFi scanning
+
+`wifi_scan` lists the access points around you, like the WiFi menu of an operating system. It only listens for the beacons and probe responses that access points broadcast and never transmits.
+
+It needs a wireless adapter that supports monitor mode. Many built-in laptop cards do not; USB adapters with Atheros, MediaTek or Realtek monitor-capable chipsets usually do. The supporting tools do the setup:
+
+1. `wifi_interfaces` shows each wireless interface, its current mode and channel, and whether it is `monitor_capable`.
+2. `set_wifi_mode` with `mode: "monitor"` switches the adapter over. This disconnects it from its WiFi network until you set it back to `managed`, so use a spare adapter rather than the one carrying your connection.
+3. `set_wifi_channel` tunes the radio. A radio hears one channel at a time, so scan channels 1, 6 and 11 for 2.4 GHz, and 36, 40, 44, 48 and 149 to 165 for 5 GHz, to build the full list.
+4. `wifi_scan` listens on the current channel.
+
+With `--network host` and `NET_ADMIN`, as in the commands below, the container sees and can configure the host's interfaces, so no extra passthrough flag is needed. If NetworkManager is running on the host it may switch the adapter back to managed; tell it to leave the adapter alone with `nmcli device set wlan1 managed no`. On Docker Desktop for macOS and Windows the container runs in a VM that cannot see the host's wireless card, so run reapr on a Linux machine, or in a Linux VM with a USB adapter attached to it.
 
 ### Advanced tools
 
@@ -48,7 +65,7 @@ These take a packet as a JSON list of layers, outermost first. `layer` is any Sc
 
 ### Limits
 
-Inputs are bounded so one tool call cannot run away. Probes take at most 1000 ports, `ping` sends at most 20 requests, `arp_scan` takes a /20 or smaller, `sniff` captures at most 1000 packets, a custom packet may expand to at most 1000 packets, and timeouts are at most 300 seconds. Pcap names must be plain file names, and files never leave the captures directory.
+Inputs are bounded so one tool call cannot run away. Probes take at most 1000 ports, `ping` sends at most 20 requests, `arp_scan` takes a /20 or smaller, `sniff` captures at most 1000 packets, `wifi_scan` listens for at most 120 seconds, a custom packet may expand to at most 1000 packets, and timeouts are at most 300 seconds. Pcap names must be plain file names, and files never leave the captures directory.
 
 ## Quick start
 
@@ -109,6 +126,7 @@ The project is a small Python package managed with [uv](https://docs.astral.sh/u
 src/reapr/app.py       the MCP app and shared parameter types
 src/reapr/probes.py    simple tools: interfaces, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute
 src/reapr/capture.py   sniff, read_pcap, write_pcap
+src/reapr/wifi.py      wifi_interfaces, set_wifi_mode, set_wifi_channel, wifi_scan
 src/reapr/raw.py       advanced tools: craft, send, send_recv
 src/reapr/server.py    entry point
 tests/                 unit tests
@@ -122,4 +140,4 @@ sudo uv run reapr         # run on the host over stdio
 sudo uv run reapr --http  # run on the host over HTTP
 ```
 
-Sending and sniffing outside Docker need root and libpcap.
+Sending and sniffing outside Docker need root and libpcap, and the WiFi tools need `iw` and `ip`.
