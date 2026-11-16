@@ -26,7 +26,8 @@ async def test_tools_are_exposed():
     assert names == {
         "iface_list", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
         "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan",
-        "capture", "pcap_read", "craft", "send", "send_recv", "pcap_write",
+        "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "decode",
+        "craft", "send", "send_recv", "pcap_write",
     }
 
 
@@ -58,6 +59,64 @@ async def test_pcap_round_trip(captures):
     pkt = out["packets"][0]
     assert (pkt["index"], pkt["proto"], pkt["dst"], pkt["dport"]) == (1, "tcp", "192.0.2.1", 80)
     assert pkt["layers"][2]["dport"] == 80
+
+
+@pytest.fixture
+def talk(captures):
+    """A pcap with one DNS exchange, one TCP SYN each way between two other hosts, and an ARP request."""
+    eth = scapy.Ether()
+    pkts = [
+        eth / scapy.IP(src="10.0.0.2", dst="10.0.0.1") / scapy.UDP(sport=5000, dport=53) / scapy.DNS(qd=scapy.DNSQR(qname="a.example")),
+        eth / scapy.IP(src="10.0.0.1", dst="10.0.0.2") / scapy.UDP(sport=53, dport=5000) / scapy.DNS(qr=1),
+        eth / scapy.IP(src="10.0.0.2", dst="10.0.0.9") / scapy.TCP(sport=6000, dport=80, flags="S"),
+        eth / scapy.IP(src="10.0.0.9", dst="10.0.0.2") / scapy.TCP(sport=80, dport=6000, flags="SA"),
+        eth / scapy.ARP(pdst="10.0.0.1"),
+    ]
+    for t, p in enumerate(pkts):
+        p.time = 100 + t
+    scapy.wrpcap(str(captures / "talk.pcap"), pkts)
+    return "talk.pcap"
+
+
+async def test_pcap_list(talk):
+    out = await call("pcap_list")
+    assert out["count"] == 1 and out["pcaps"][0]["name"] == talk and out["pcaps"][0]["bytes"] > 0
+
+
+async def test_pcap_stats(talk):
+    out = await call("pcap_stats", pcap=talk)
+    assert (out["packets"], out["start"], out["end"], out["link_type"]) == (5, 100, 104, "Ether")
+    assert {p["proto"]: p["packets"] for p in out["protocols"]} == {"udp": 2, "tcp": 2, "arp": 1}
+    assert {t["ip"]: t["packets"] for t in out["talkers"]} == {"10.0.0.2": 4, "10.0.0.1": 2, "10.0.0.9": 2}
+
+
+async def test_pcap_flows_join_both_directions(talk):
+    out = await call("pcap_flows", pcap=talk)
+    assert out["total"] == 2
+    dns = next(f for f in out["flows"] if f["proto"] == "udp")
+    assert (dns["src"], dns["sport"], dns["dst"], dns["dport"], dns["packets"]) == ("10.0.0.2", 5000, "10.0.0.1", 53, 2)
+    assert (dns["start"], dns["end"]) == (100, 101)
+
+
+async def test_pcap_filter_and_filtered_read(talk, captures):
+    out = await call("pcap_read", pcap=talk, filter="tcp")
+    assert out["total"] == 2 and [p["index"] for p in out["packets"]] == [2, 3]
+    assert await call("pcap_filter", pcap=talk, filter="udp port 53", save_as="dns.pcap") == {"matched": 2, "saved": "dns.pcap"}
+    assert (await call("pcap_stats", pcap="dns.pcap"))["packets"] == 2
+    assert await call("pcap_filter", pcap=talk, filter="port 9", save_as="none.pcap") == {"matched": 0, "saved": None}
+    assert not (captures / "none.pcap").exists()
+    with pytest.raises(ToolError, match="bad filter"):
+        await call("pcap_read", pcap=talk, filter="not a filter (")
+
+
+async def test_decode(talk):
+    pkt = await call("decode", pcap=talk, index=2)
+    assert [l["layer"] for l in pkt["layers"]] == ["Ether", "IP", "TCP"] and pkt["layers"][2]["dport"] == 80
+    name = await call("decode", hex="0509726561707200", first_layer="EIR_Hdr")
+    assert name["layers"][1] == {"layer": "EIR_CompleteLocalName", "local_name": "hex:" + b"reap".hex()}
+    for bad in ({}, {"pcap": talk, "hex": "00"}, {"pcap": talk, "index": 5}, {"hex": "0"}, {"hex": "00", "first_layer": "conf"}):
+        with pytest.raises(ToolError):
+            await call("decode", **bad)
 
 
 @pytest.mark.parametrize("name", ["../x.pcap", "/etc/passwd", "a/b.pcap", ".hidden", ""])

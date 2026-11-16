@@ -24,9 +24,14 @@ reapr runs [Scapy](https://scapy.net) in a Docker container and exposes it as tw
 | `wifi_set_channel` | `iface`, `channel` | Tunes a monitor-mode interface to a channel. |
 | `wifi_scan` | `iface`, `seconds` | A row per nearby WiFi access point: `ssid`, `bssid`, `channel`, `signal_dbm`, `encryption`. Receive-only. |
 | `capture` | `seconds`, `count`, `filter`, `save_as` | A row per packet: `index`, `time`, `src`, `dst`, `proto`, `sport`, `dport`, `length`, `summary`. |
-| `pcap_read` | `pcap`, `offset`, `limit` | The same packet rows, read from a saved capture. |
+| `pcap_list` | none | A row per saved capture: `name`, `bytes`, `modified`. |
+| `pcap_stats` | `pcap` | Packet and byte counts, time range, and rows per protocol and per busiest host. |
+| `pcap_flows` | `pcap`, `offset`, `limit` | A row per conversation: `proto`, `src`, `sport`, `dst`, `dport`, `packets`, `bytes`, `start`, `end`. |
+| `pcap_filter` | `pcap`, `filter`, `save_as` | Writes the packets matching a BPF filter to a new capture. |
+| `pcap_read` | `pcap`, `offset`, `limit`, `filter` | The same packet rows as `capture`, read from a saved capture. |
+| `decode` | `pcap` and `index`, or `hex` and `first_layer` | Every layer and field of one packet. |
 
-Most tools also take a `timeout`, and the capture and ARP tools take an `iface`. Tools are named `<noun>_<verb>`, and the full design is in [docs/tools.md](docs/tools.md). The results chain: `iface_list` gives the subnet for `arp_scan`, its `ip` values feed `ping` and `tcp_probe`, and a `capture` saved with `save_as` is read back with `pcap_read`.
+Most tools also take a `timeout`, and the capture and ARP tools take an `iface`. Tools are named `<noun>_<verb>`, and the full design is in [docs/tools.md](docs/tools.md). The results chain: `iface_list` gives the subnet for `arp_scan`, its `ip` values feed `ping` and `tcp_probe`, and a `capture` saved with `save_as` is explored with `pcap_stats`, `pcap_flows` and `pcap_read`, whose `index` values feed `decode`.
 
 ### WiFi scanning
 
@@ -126,6 +131,7 @@ The project is a small Python package managed with [uv](https://docs.astral.sh/u
 src/reapr/app.py       the MCP app and shared parameter types
 src/reapr/probes.py    simple tools: iface_list, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute
 src/reapr/capture.py   capture, pcap_read, pcap_write
+src/reapr/pcap.py      pcap_list, pcap_stats, pcap_flows, pcap_filter, decode
 src/reapr/wifi.py      wifi_list, wifi_set_mode, wifi_set_channel, wifi_scan
 src/reapr/raw.py       advanced tools: craft, send, send_recv
 src/reapr/server.py    entry point
