@@ -2,26 +2,38 @@
 
 Scapy packet tools for AI agents, served over [MCP](https://modelcontextprotocol.io).
 
-reapr runs [Scapy](https://scapy.net) in a Docker container and exposes a small set of composable tools: craft a packet, send it, wait for replies, sniff, and read or write pcaps. There are no ready-made port scanners or traceroutes. An agent builds those itself from the primitives, the same way you would in a Scapy shell.
+reapr runs [Scapy](https://scapy.net) in a Docker container and exposes it as two sets of tools. The simple tools each do one job, take a few plain parameters and return flat rows, so an agent can use them correctly on the first try and feed one tool's output into the next. The advanced tools accept arbitrary packets for anything the simple ones cannot express.
 
 > Use reapr only on networks and hosts you own or are authorized to test.
 
 ## Tools
 
+### Simple tools
+
+| Tool | Parameters | Returns |
+| --- | --- | --- |
+| `interfaces` | none | Local interfaces with MAC and IP addresses, and the IPv4 routes. |
+| `arp_scan` | `network` | A row per live host on the local subnet: `ip`, `mac`. |
+| `ping` | `host`, `count` | `alive`, plus a row per reply: `seq`, `ttl`, `rtt_ms`. |
+| `tcp_probe` | `host`, `ports` | A row per port: `port`, `state` (`open`, `closed` or `filtered`). |
+| `udp_probe` | `host`, `ports` | A row per port: `port`, `state` (`open`, `closed`, `filtered` or `open\|filtered`). |
+| `dns_query` | `name`, `type`, `server` | `rcode`, plus a row per record: `name`, `type`, `ttl`, `data`. |
+| `traceroute` | `host`, `max_hops`, `tcp_port` | `reached`, plus a row per hop: `ttl`, `ip`, `rtt_ms`. |
+| `sniff` | `count`, `timeout`, `filter`, `save_as` | A row per packet: `time`, `src`, `dst`, `sport`, `dport`, `length`, `summary`. |
+| `read_pcap` | `name`, `offset`, `limit` | The same packet rows, read from a saved capture. |
+
+Most tools also take a `timeout`, and the capture and ARP tools take an `iface`. The results chain: `interfaces` gives the subnet for `arp_scan`, its `ip` values feed `ping` and `tcp_probe`, and a `sniff` saved with `save_as` is read back with `read_pcap`.
+
+### Advanced tools
+
 | Tool | What it does |
 | --- | --- |
-| `interfaces` | Lists interfaces with their MAC and IP addresses, plus the IPv4 routing table. |
 | `craft` | Builds a packet and returns its summary, hex and fields without sending it. |
-| `send` | Sends a packet at layer 3 or layer 2, with a count and interval. Does not wait for replies. |
-| `send_recv` | Sends a packet and returns the answered and unanswered probes (Scapy `sr`/`srp`). |
-| `sniff` | Captures packets with a BPF filter, count and timeout. Can save the capture as a pcap. |
-| `read_pcap` | Reads packets from a pcap in the captures directory. |
-| `write_pcap` | Writes crafted packets to a pcap in the captures directory. |
-| `arp_scan` | Finds live hosts on the local segment with ARP. |
+| `send` | Sends a custom packet at layer 3 or layer 2, with a count and interval. |
+| `send_recv` | Sends a custom packet and returns the answered and unanswered probes (Scapy `sr`/`srp`). |
+| `write_pcap` | Writes custom packets to a pcap in the captures directory. |
 
-### Packet format
-
-A packet is a JSON list of layers, outermost first. `layer` is any Scapy layer class name, and every other key is a field of that layer.
+These take a packet as a JSON list of layers, outermost first. `layer` is any Scapy layer class name, and every other key is a field of that layer.
 
 ```json
 [
@@ -34,11 +46,9 @@ A packet is a JSON list of layers, outermost first. `layer` is any Scapy layer c
 - Binary values are strings prefixed with `hex:`, for example `{"layer": "Raw", "load": "hex:deadbeef"}`. Results use the same form.
 - Unknown layers and fields are rejected.
 
-The example above passed to `send_recv` is a three-port SYN scan. Raising `ttl` on successive `send_recv` calls is a traceroute.
-
 ### Limits
 
-Inputs are bounded so one tool call cannot run away. A packet spec may expand to at most 1000 packets, `send` repeats it at most 1000 times, `sniff` captures at most 1000 packets, timeouts are at most 300 seconds, and `arp_scan` takes a /20 or smaller. Pcap names must be plain file names, and files never leave the captures directory.
+Inputs are bounded so one tool call cannot run away. Probes take at most 1000 ports, `ping` sends at most 20 requests, `arp_scan` takes a /20 or smaller, `sniff` captures at most 1000 packets, a custom packet may expand to at most 1000 packets, and timeouts are at most 300 seconds. Pcap names must be plain file names, and files never leave the captures directory.
 
 ## Quick start
 
@@ -96,7 +106,11 @@ The server listens on `http://127.0.0.1:8000/mcp`. Change the bind address and p
 The project is a small Python package managed with [uv](https://docs.astral.sh/uv/).
 
 ```
-src/reapr/server.py    the MCP server and all eight tools
+src/reapr/app.py       the MCP app and shared parameter types
+src/reapr/probes.py    simple tools: interfaces, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute
+src/reapr/capture.py   sniff, read_pcap, write_pcap
+src/reapr/raw.py       advanced tools: craft, send, send_recv
+src/reapr/server.py    entry point
 tests/                 unit tests
 Dockerfile             container image
 compose.yaml           streamable HTTP service
