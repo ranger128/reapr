@@ -24,9 +24,9 @@ async def test_tools_are_exposed():
     async with Client(server.mcp) as client:
         names = {t.name for t in await client.list_tools()}
     assert names == {
-        "interfaces", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
-        "wifi_interfaces", "set_wifi_mode", "set_wifi_channel", "wifi_scan",
-        "sniff", "read_pcap", "craft", "send", "send_recv", "write_pcap",
+        "iface_list", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
+        "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan",
+        "capture", "pcap_read", "craft", "send", "send_recv", "pcap_write",
     }
 
 
@@ -51,19 +51,19 @@ async def test_craft_rejects_bad_layers(layers):
 
 
 async def test_pcap_round_trip(captures):
-    assert (await call("write_pcap", name="t.pcap", packets=[SYN, SYN]))["written"] == 2
+    assert (await call("pcap_write", pcap="t.pcap", packets=[SYN, SYN]))["written"] == 2
     assert (captures / "t.pcap").exists()
-    out = await call("read_pcap", name="t.pcap", offset=1, detail=True)
+    out = await call("pcap_read", pcap="t.pcap", offset=1, detail=True)
     assert out["total"] == 2 and len(out["packets"]) == 1
     pkt = out["packets"][0]
-    assert (pkt["dst"], pkt["dport"]) == ("192.0.2.1", 80)
+    assert (pkt["index"], pkt["proto"], pkt["dst"], pkt["dport"]) == (1, "tcp", "192.0.2.1", 80)
     assert pkt["layers"][2]["dport"] == 80
 
 
 @pytest.mark.parametrize("name", ["../x.pcap", "/etc/passwd", "a/b.pcap", ".hidden", ""])
 async def test_pcap_names_stay_in_captures(name):
     with pytest.raises(ToolError):
-        await call("read_pcap", name=name)
+        await call("pcap_read", pcap=name)
 
 
 async def test_send_count_is_bounded():
@@ -71,14 +71,19 @@ async def test_send_count_is_bounded():
         await call("send", layers=SYN, count=100000)
 
 
-async def test_interfaces():
-    out = await call("interfaces")
+async def test_iface_list():
+    out = await call("iface_list")
     assert any(i["name"] == out["default"] for i in out["interfaces"])
 
 
 async def test_arp_scan_rejects_huge_networks():
     with pytest.raises(ToolError):
         await call("arp_scan", network="10.0.0.0/8")
+
+
+def test_vendor():
+    assert probes.vendor("b8:27:eb:00:00:01") == "Raspberry Pi Foundation"
+    assert probes.vendor("02:00:00:00:00:01") is None
 
 
 def test_tcp_state():
@@ -174,14 +179,14 @@ async def test_wifi_scan_lists_strongest_first_and_never_sends(tmp_path, monkeyp
     monkeypatch.setattr(scapy, "sniff", fake_sniff)
     for name in ("send", "sendp", "sr", "srp", "sr1", "srp1"):
         monkeypatch.setattr(scapy, name, no_tx)
-    out = await call("wifi_scan", interface="wlan0mon", seconds=3)
+    out = await call("wifi_scan", iface="wlan0mon", seconds=3)
     assert out["count"] == 2
     assert [(a["ssid"], a["bssid"], a["signal_dbm"]) for a in out["access_points"]] == [
         ("near", "02:00:00:00:00:01", -40), ("far", "02:00:00:00:00:02", -75),
     ]
     for bad in ("wlan0", "nope", "../wlan0mon"):
         with pytest.raises(ToolError):
-            await call("wifi_scan", interface=bad)
+            await call("wifi_scan", iface=bad)
 
 
 IW_DEV = """phy#1
@@ -224,27 +229,27 @@ def iw(tmp_path, monkeypatch):
     return ran
 
 
-async def test_wifi_interfaces(iw):
-    assert (await call("wifi_interfaces"))["interfaces"] == [
+async def test_wifi_list(iw):
+    assert (await call("wifi_list"))["interfaces"] == [
         {"name": "wlan1", "phy": "phy1", "mac": "02:00:00:00:01:00", "mode": "monitor", "channel": 6, "monitor_capable": True},
         {"name": "wlan0", "phy": "phy0", "mac": "02:00:00:00:00:00", "mode": "managed", "channel": None, "monitor_capable": False},
     ]
 
 
-async def test_set_wifi_mode_and_channel(iw):
-    assert await call("set_wifi_mode", interface="wlan1", mode="monitor") == {"interface": "wlan1", "mode": "monitor"}
-    assert await call("set_wifi_channel", interface="wlan1", channel=11) == {"interface": "wlan1", "channel": 11}
+async def test_wifi_set_mode_and_channel(iw):
+    assert await call("wifi_set_mode", iface="wlan1", mode="monitor") == {"iface": "wlan1", "mode": "monitor"}
+    assert await call("wifi_set_channel", iface="wlan1", channel=11) == {"iface": "wlan1", "channel": 11}
     assert iw == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up", "iw dev wlan1 set channel 11"]
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("set_wifi_mode", {"interface": "eth0", "mode": "monitor"}),
-    ("set_wifi_mode", {"interface": "nope", "mode": "monitor"}),
-    ("set_wifi_mode", {"interface": "wlan1", "mode": "ap"}),
-    ("set_wifi_mode", {"interface": "../wlan1", "mode": "managed"}),
-    ("set_wifi_channel", {"interface": "eth0", "channel": 6}),
-    ("set_wifi_channel", {"interface": "wlan1", "channel": 0}),
-    ("set_wifi_channel", {"interface": "-h", "channel": 6}),
+    ("wifi_set_mode", {"iface": "eth0", "mode": "monitor"}),
+    ("wifi_set_mode", {"iface": "nope", "mode": "monitor"}),
+    ("wifi_set_mode", {"iface": "wlan1", "mode": "ap"}),
+    ("wifi_set_mode", {"iface": "../wlan1", "mode": "managed"}),
+    ("wifi_set_channel", {"iface": "eth0", "channel": 6}),
+    ("wifi_set_channel", {"iface": "wlan1", "channel": 0}),
+    ("wifi_set_channel", {"iface": "-h", "channel": 6}),
 ])
 async def test_wifi_setters_reject_bad_input(iw, tool, args):
     with pytest.raises(ToolError):

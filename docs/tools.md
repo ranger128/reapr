@@ -1,6 +1,6 @@
 # Tool design: verbs, names and shapes
 
-Status: **proposal**. Nothing here is implemented beyond the tools that already exist. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
+Status: **in progress**. Build step 1 (renames and result shapes) is done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
 
 ## Goals
 
@@ -222,11 +222,11 @@ Until then `send_recv` covers them.
 
 ## Migration
 
-Seven renames: `interfaces`, `sniff`, `read_pcap`, `write_pcap`, and from PR 4 `wifi_interfaces`, `set_wifi_mode` and `set_wifi_channel`. `arp_scan`, `tcp_probe` and `udp_probe` change from a bare list to an object with a named list. Old names would be dropped outright, since a second name for the same tool is exactly the clutter this design removes.
+Seven renames: `interfaces`, `sniff`, `read_pcap`, `write_pcap`, and from PR 4 `wifi_interfaces`, `set_wifi_mode` and `set_wifi_channel`. `arp_scan`, `tcp_probe` and `udp_probe` change from a bare list to an object with a named list. Old names are dropped outright, since a second name for the same tool is exactly the clutter this design removes.
 
 Suggested build order, one PR each:
 
-1. Renames and result shapes for the existing tools.
+1. Renames and result shapes for the existing tools. **Done.**
 2. Pcap tools: `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `decode`.
 3. Wired discovery: `ping_scan`, `ndp_scan`, `dhcp_scan`, `mdns_scan`, `mdns_query`, `ssdp_scan`.
 4. WiFi: `channels` and `pcap` on `wifi_scan`, then `wifi_client_scan`.

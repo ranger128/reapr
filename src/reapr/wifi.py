@@ -15,7 +15,7 @@ SYSFS = Path("/sys/class/net")
 RADIOTAP = "803"  # ARPHRD_IEEE80211_RADIOTAP: what a monitor-mode interface reports
 
 
-Wlan = Annotated[str, Field(description="Wireless interface name from wifi_interfaces, e.g. wlan0")]
+Wlan = Annotated[str, Field(description="Wireless interface name from wifi_list, e.g. wlan0")]
 
 
 def run(*args: str) -> str:
@@ -106,11 +106,11 @@ def strongest(rows: dict[str, dict[str, Any]], pkt: Packet) -> None:
 
 
 @mcp.tool
-def wifi_interfaces() -> dict[str, Any]:
+def wifi_list() -> dict[str, Any]:
     """List wireless interfaces with their current mode, channel and whether they can do monitor mode.
 
     Returns a row per interface: name, phy, mac, mode (e.g. managed or monitor), channel and
-    monitor_capable. Pass a name to set_wifi_mode, set_wifi_channel and wifi_scan.
+    monitor_capable. Pass a name to wifi_set_mode, wifi_set_channel and wifi_scan.
     """
     rows = parse_iw_dev(run("iw", "dev"))
     capable = {phy: supports_monitor(run("iw", "phy", phy, "info")) for phy in {r["phy"] for r in rows}}
@@ -118,48 +118,48 @@ def wifi_interfaces() -> dict[str, Any]:
 
 
 @mcp.tool
-def set_wifi_mode(interface: Wlan, mode: Literal["managed", "monitor"]) -> dict[str, Any]:
+def wifi_set_mode(iface: Wlan, mode: Literal["managed", "monitor"]) -> dict[str, Any]:
     """Switch a wireless interface between managed (normal) and monitor mode.
 
     Monitor mode is what wifi_scan needs. It disconnects the interface from its WiFi network
     until it is set back to managed, so do not use the adapter that carries your own connection.
     """
-    wireless(interface)
-    run("ip", "link", "set", interface, "down")
+    wireless(iface)
+    run("ip", "link", "set", iface, "down")
     try:
-        run("iw", "dev", interface, "set", "type", mode)
+        run("iw", "dev", iface, "set", "type", mode)
     finally:
-        run("ip", "link", "set", interface, "up")  # never leave the interface down after a refused change
-    return {"interface": interface, "mode": mode}
+        run("ip", "link", "set", iface, "up")  # never leave the interface down after a refused change
+    return {"iface": iface, "mode": mode}
 
 
 @mcp.tool
-def set_wifi_channel(interface: Wlan, channel: Annotated[int, Field(ge=1, le=233, description="Channel number, e.g. 1, 6, 11 or 36")]) -> dict[str, Any]:
+def wifi_set_channel(iface: Wlan, channel: Annotated[int, Field(ge=1, le=233, description="Channel number, e.g. 1, 6, 11 or 36")]) -> dict[str, Any]:
     """Tune a monitor-mode interface to a channel, so the next wifi_scan hears that channel.
 
     Nearly all 2.4 GHz networks are on channels 1, 6 and 11. Common 5 GHz channels are 36, 40, 44, 48 and 149 to 165.
     """
-    run("iw", "dev", wireless(interface), "set", "channel", str(channel))
-    return {"interface": interface, "channel": channel}
+    run("iw", "dev", wireless(iface), "set", "channel", str(channel))
+    return {"iface": iface, "channel": channel}
 
 
 @mcp.tool
 def wifi_scan(
-    interface: Annotated[str, Field(description="Wireless interface that is already in monitor mode (see wifi_interfaces and set_wifi_mode)")],
+    iface: Annotated[str, Field(description="Wireless interface that is already in monitor mode (see wifi_list and wifi_set_mode)")],
     seconds: Annotated[float, Field(gt=0, le=120, description="How long to listen")] = 10,
 ) -> dict[str, Any]:
     """List nearby WiFi access points by listening for their beacons. Receive-only: nothing is transmitted.
 
     Returns one row per access point, strongest first: ssid (empty when hidden), bssid, channel,
     signal_dbm (closer to 0 is stronger) and encryption (e.g. "WPA2/PSK", "OPN" for open).
-    Only the channel the adapter is tuned to is heard: call set_wifi_channel between scans to cover more.
+    Only the channel the adapter is tuned to is heard: call wifi_set_channel between scans to cover more.
     """
-    link = SYSFS / interface / "type"
-    if Path(interface).name != interface or not link.is_file():
-        raise ValueError(f"no such interface: {interface}")
+    link = SYSFS / iface / "type"
+    if Path(iface).name != iface or not link.is_file():
+        raise ValueError(f"no such interface: {iface}")
     if link.read_text().strip() != RADIOTAP:
-        raise ValueError(f"{interface} is not in monitor mode; switch it with set_wifi_mode first")
+        raise ValueError(f"{iface} is not in monitor mode; switch it with wifi_set_mode first")
     rows: dict[str, dict[str, Any]] = {}
-    scapy.sniff(iface=interface, timeout=seconds, store=False, prn=lambda p: strongest(rows, p))
+    scapy.sniff(iface=iface, timeout=seconds, store=False, prn=lambda p: strongest(rows, p))
     found = sorted(rows.values(), key=lambda r: r["signal_dbm"] or -999, reverse=True)
     return {"count": len(found), "access_points": found}
