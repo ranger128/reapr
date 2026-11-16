@@ -1,21 +1,28 @@
-"""WiFi tools: list wireless interfaces, set their mode and channel, and scan passively."""
+"""WiFi tools: list wireless interfaces, set their mode and channel, and passively scan for networks and clients."""
 
 import re
 import subprocess
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import scapy.all as scapy
 from pydantic import Field
 from scapy.packet import Packet
 
-from .app import mcp
+from .app import PcapName, mcp
+from .capture import load, pcap_path
+from .probes import vendor
 
 SYSFS = Path("/sys/class/net")
 RADIOTAP = "803"  # ARPHRD_IEEE80211_RADIOTAP: what a monitor-mode interface reports
 
 
 Wlan = Annotated[str, Field(description="Wireless interface name from wifi_list, e.g. wlan0")]
+Monitor = Annotated[str | None, Field(description="Wireless interface that is already in monitor mode (see wifi_list and wifi_set_mode)")]
+Source = Annotated[PcapName | None, Field(description="Read a saved capture instead of listening live")]
+Listen = Annotated[float, Field(gt=0, le=120, description="How long to listen, shared evenly between `channels`")]
+Channels = Annotated[list[Annotated[int, Field(ge=1, le=233)]] | None, Field(max_length=60, description="Channels to hop through, e.g. [1, 6, 11]. Leave unset to stay on the current channel")]
+SaveAs = Annotated[PcapName | None, Field(description="Also save every frame heard under this pcap file name")]
 
 
 def run(*args: str) -> str:
@@ -105,6 +112,76 @@ def strongest(rows: dict[str, dict[str, Any]], pkt: Packet) -> None:
         old["ssid"] = row["ssid"]
 
 
+def client_frame(pkt: Packet) -> tuple[str, str | None, str | None, bool] | None:
+    """What a frame says about a client: its mac, the network it is on, a network name it asked for, and whether it sent the frame."""
+    dot11 = pkt.getlayer(scapy.Dot11)
+    if dot11 is None:
+        return None
+    if pkt.haslayer(scapy.Dot11ProbeReq):
+        ssid = pkt[scapy.Dot11Elt].info.decode(errors="replace") if pkt.haslayer(scapy.Dot11Elt) and pkt[scapy.Dot11Elt].ID == 0 else ""
+        return dot11.addr2, None, ssid or None, True
+    if dot11.type != 2:
+        return None
+    to_ap, from_ap = bool(int(dot11.FCfield) & 1), bool(int(dot11.FCfield) & 2)
+    if to_ap == from_ap:  # ad hoc or bridge traffic: neither side is a client of an access point
+        return None
+    mac, bssid = (dot11.addr2, dot11.addr1) if to_ap else (dot11.addr1, dot11.addr2)
+    if mac is None or int(mac[:2], 16) & 1:  # broadcast and multicast receivers are not devices
+        return None
+    return mac, bssid, None, to_ap
+
+
+def note_client(rows: dict[str, dict[str, Any]], pkt: Packet) -> None:
+    """Fold one frame into the row of the client it belongs to."""
+    seen = client_frame(pkt)
+    if seen is None or seen[0] is None:
+        return
+    mac, bssid, ssid, sent = seen
+    row = rows.setdefault(mac, {"mac": mac, "vendor": vendor(mac), "bssid": None, "probed_ssids": [], "signal_dbm": None, "frames": 0})
+    row["frames"] += 1
+    row["bssid"] = bssid or row["bssid"]
+    if ssid and ssid not in row["probed_ssids"]:
+        row["probed_ssids"].append(ssid)
+    signal = getattr(pkt.getlayer(scapy.RadioTap), "dBm_AntSignal", None) if sent else None  # only its own frames show how loud it is
+    if signal is not None and signal > (row["signal_dbm"] or -999):
+        row["signal_dbm"] = signal
+
+
+def hear(iface: str | None, pcap: str | None, seconds: float, channels: list[int] | None, save_as: str | None, handle: Callable[[Packet], None]) -> str | None:
+    """Feed every frame from a monitor-mode interface or a saved pcap to `handle`. Returns the pcap name written, if any."""
+    if (iface is None) == (pcap is None):
+        raise ValueError("give either iface (to listen live) or pcap (to read a saved capture)")
+    path = pcap_path(save_as) if save_as else None
+    if pcap is not None:
+        frames = load(pcap)
+        for frame in frames:
+            handle(frame)
+        if path:
+            scapy.wrpcap(str(path), frames)
+        return path.name if path else None
+    link = SYSFS / iface / "type"
+    if Path(iface).name != iface or not link.is_file():
+        raise ValueError(f"no such interface: {iface}")
+    if link.read_text().strip() != RADIOTAP:
+        raise ValueError(f"{iface} is not in monitor mode; switch it with wifi_set_mode first")
+    writer = scapy.PcapWriter(str(path)) if path else None
+
+    def each(frame: Packet) -> None:
+        handle(frame)
+        if writer:
+            writer.write(frame)
+
+    try:
+        for channel in channels or [None]:
+            if channel is not None:
+                run("iw", "dev", iface, "set", "channel", str(channel))
+            scapy.sniff(iface=iface, timeout=seconds / len(channels or [None]), store=False, prn=each)
+    finally:
+        if writer:
+            writer.close()
+    return path.name if path else None
+
+
 @mcp.tool
 def wifi_list() -> dict[str, Any]:
     """List wireless interfaces with their current mode, channel and whether they can do monitor mode.
@@ -144,22 +221,38 @@ def wifi_set_channel(iface: Wlan, channel: Annotated[int, Field(ge=1, le=233, de
 
 
 @mcp.tool
-def wifi_scan(
-    iface: Annotated[str, Field(description="Wireless interface that is already in monitor mode (see wifi_list and wifi_set_mode)")],
-    seconds: Annotated[float, Field(gt=0, le=120, description="How long to listen")] = 10,
-) -> dict[str, Any]:
+def wifi_scan(iface: Monitor = None, pcap: Source = None, seconds: Listen = 10, channels: Channels = None, save_as: SaveAs = None) -> dict[str, Any]:
     """List nearby WiFi access points by listening for their beacons. Receive-only: nothing is transmitted.
 
-    Returns one row per access point, strongest first: ssid (empty when hidden), bssid, channel,
+    Returns count, saved and one row per access point, strongest first: ssid (empty when hidden), bssid, channel,
     signal_dbm (closer to 0 is stronger) and encryption (e.g. "WPA2/PSK", "OPN" for open).
-    Only the channel the adapter is tuned to is heard: call wifi_set_channel between scans to cover more.
+    A radio hears one channel at a time, so pass `channels` to cover more than the current one:
+    [1, 6, 11] finds nearly all 2.4 GHz networks, and 36, 40, 44, 48 and 149 to 165 are the common 5 GHz ones.
     """
-    link = SYSFS / iface / "type"
-    if Path(iface).name != iface or not link.is_file():
-        raise ValueError(f"no such interface: {iface}")
-    if link.read_text().strip() != RADIOTAP:
-        raise ValueError(f"{iface} is not in monitor mode; switch it with wifi_set_mode first")
     rows: dict[str, dict[str, Any]] = {}
-    scapy.sniff(iface=iface, timeout=seconds, store=False, prn=lambda p: strongest(rows, p))
+    saved = hear(iface, pcap, seconds, channels, save_as, lambda p: strongest(rows, p))
     found = sorted(rows.values(), key=lambda r: r["signal_dbm"] or -999, reverse=True)
-    return {"count": len(found), "access_points": found}
+    return {"count": len(found), "saved": saved, "access_points": found}
+
+
+@mcp.tool
+def wifi_client_scan(
+    iface: Monitor = None,
+    pcap: Source = None,
+    seconds: Listen = 30,
+    channels: Channels = None,
+    bssid: Annotated[str | None, Field(description="Only clients on this network, as a bssid from wifi_scan")] = None,
+    save_as: SaveAs = None,
+) -> dict[str, Any]:
+    """List nearby WiFi client devices (phones, laptops, sensors) by listening to what they send. Receive-only: nothing is transmitted.
+
+    Returns count, saved and one row per client, strongest first: mac, vendor, bssid (the network it is on, or null
+    when it was only heard searching), probed_ssids (network names it asked for), signal_dbm and frames.
+    Clients are quiet when idle, so listen longer than for wifi_scan, and stay on the network's own channel when `bssid` is set.
+    Many phones use a random mac when not connected, so one device can appear as several rows with no vendor.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    saved = hear(iface, pcap, seconds, channels, save_as, lambda p: note_client(rows, p))
+    found = [r for r in rows.values() if bssid is None or (r["bssid"] or "").lower() == bssid.lower()]
+    found.sort(key=lambda r: r["signal_dbm"] or -999, reverse=True)
+    return {"count": len(found), "saved": saved, "clients": found}

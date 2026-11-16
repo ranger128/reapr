@@ -1,6 +1,6 @@
 # Tool design: verbs, names and shapes
 
-Status: **in progress**. Build steps 1 (renames and result shapes), 2 (pcap tools) and 3 (wired discovery) are done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
+Status: **in progress**. Build steps 1 (renames and result shapes), 2 (pcap tools), 3 (wired discovery) and 4 (WiFi) are done. Tools marked **new** are not built yet. It defines a small verb vocabulary, a naming rule and shared result shapes, then applies them to everything reapr should cover with Scapy.
 
 ## Goals
 
@@ -113,8 +113,8 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 | `dhcp_scan` | `(timeout=5, iface?)` | `servers[]`: `ip, mac, offered_ip, netmask, router, dns, domain, lease_seconds`. Sends one DISCOVER and never takes the lease. Two rows means two DHCP servers on the segment. | Yes |
 | `mdns_scan` | `(service?, timeout=3, iface?)` | `services[]`: service rows. Without `service` it first asks which service types exist, then browses each. | Yes |
 | `ssdp_scan` | `(target="ssdp:all", timeout=3, iface?)` | `devices[]`: `ip, server, st, usn, location`. Finds UPnP devices such as routers, TVs and printers. | Yes |
-| `wifi_scan` | `(iface? \| pcap?, seconds=10, channels?, save_as?)` | `access_points[]`: `ssid, bssid, channel, signal_dbm, encryption`. New `channels` list makes it hop instead of needing a call per channel. | No |
-| `wifi_client_scan` **new** | `(iface? \| pcap?, seconds=30, channels?, bssid?, save_as?)` | `clients[]`: `mac, vendor, bssid` (the network it is on, or null), `probed_ssids[], signal_dbm, frames`. | No |
+| `wifi_scan` | `(iface? \| pcap?, seconds=10, channels?, save_as?)` | `access_points[]`: `ssid, bssid, channel, signal_dbm, encryption`. `channels` makes it hop instead of needing a call per channel. | No |
+| `wifi_client_scan` | `(iface? \| pcap?, seconds=30, channels?, bssid?, save_as?)` | `clients[]`: `mac, vendor, bssid` (the network it is on, or null), `probed_ssids[], signal_dbm, frames`. | No |
 | `ble_scan` **new** | `(adapter? \| pcap?, seconds=10, active=true, save_as?)` | `devices[]`: `address, address_type, name, rssi_dbm, connectable, services[], manufacturer, tx_power_dbm, beacon, adverts`. | Yes, unless `active=false` |
 | `bt_scan` **new** | `(adapter, seconds=10)` | `devices[]`: `address, name, device_class, rssi_dbm`. Classic Bluetooth inquiry, which finds only devices set to discoverable. | Yes |
 
@@ -229,7 +229,7 @@ Suggested build order, one PR each:
 1. Renames and result shapes for the existing tools. **Done.**
 2. Pcap tools: `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `decode`. **Done.**
 3. Wired discovery: `ping_scan`, `ndp_scan`, `dhcp_scan`, `mdns_scan`, `mdns_query`, `ssdp_scan`. **Done.**
-4. WiFi: `channels` and `pcap` on `wifi_scan`, then `wifi_client_scan`.
+4. WiFi: `channels` and `pcap` on `wifi_scan`, then `wifi_client_scan`. **Done.**
 5. Bluetooth: `bt_list`, `bt_set_power`, `ble_scan`, `ble_capture`, `bt_scan`.
 
 ## Decisions

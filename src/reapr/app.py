@@ -15,7 +15,7 @@ mcp = FastMCP(
         "To find what else is on the network use ping_scan, ndp_scan, dhcp_scan, mdns_scan and ssdp_scan. "
         "Start with iface_list, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute, capture and pcap_read. "
         "For a saved capture go pcap_stats, pcap_flows, pcap_filter, pcap_read, then decode for one packet. "
-        "For nearby WiFi networks use wifi_list, wifi_set_mode, wifi_set_channel and wifi_scan. "
+        "For nearby WiFi networks use wifi_list, wifi_set_mode, wifi_set_channel, wifi_scan and wifi_client_scan. "
         "Each takes a few plain parameters and returns flat rows whose values (ip, port, "
         "pcap name) feed straight into the next tool. Use the advanced tools (craft, send, "
         "send_recv, pcap_write) only when no simple tool can express the packet you need."
