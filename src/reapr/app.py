@@ -11,7 +11,7 @@ mcp = FastMCP(
     "reapr",
     instructions=(
         "Network probing tools built on Scapy. Start with the simple tools: interfaces, "
-        "arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute, sniff and read_pcap. "
+        "arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute, wifi_scan, sniff and read_pcap. "
         "Each takes a few plain parameters and returns flat rows whose values (ip, port, "
         "pcap name) feed straight into the next tool. Use the advanced tools (craft, send, "
         "send_recv, write_pcap) only when no simple tool can express the packet you need."
