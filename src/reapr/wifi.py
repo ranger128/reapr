@@ -20,7 +20,7 @@ RADIOTAP = "803"  # ARPHRD_IEEE80211_RADIOTAP: what a monitor-mode interface rep
 Wlan = Annotated[str, Field(description="Wireless interface name from wifi_list, e.g. wlan0")]
 Monitor = Annotated[str | None, Field(description="Wireless interface that is already in monitor mode (see wifi_list and wifi_set_mode)")]
 Source = Annotated[PcapName | None, Field(description="Read a saved capture instead of listening live")]
-Listen = Annotated[float, Field(gt=0, le=120, description="How long to listen, shared evenly between `channels`")]
+Listen = Annotated[float, Field(gt=0, le=300, description="How long to listen, shared evenly between `channels`")]
 Channels = Annotated[list[Annotated[int, Field(ge=1, le=233)]] | None, Field(max_length=60, description="Channels to hop through, e.g. [1, 6, 11]. Leave unset to stay on the current channel")]
 SaveAs = Annotated[PcapName | None, Field(description="Also save every frame heard under this pcap file name")]
 

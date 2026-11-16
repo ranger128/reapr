@@ -11,12 +11,11 @@ from scapy.arch.common import compile_filter
 from scapy.error import Scapy_Exception
 from scapy.packet import Packet
 
-from .app import MAX_PACKETS, Count, Iface, PcapName, Seconds, mcp, on
-from .raw import Layers, build, describe
+from .app import Count, Detail, Iface, PcapName, Seconds, mcp, on
+from .raw import describe
 
 CAPTURES = Path(os.environ.get("REAPR_CAPTURES", "captures"))
 
-Detail = Annotated[bool, Field(description="Also return each packet's hex and per-layer fields")]
 Filter = Annotated[str, Field(description="BPF filter, e.g. 'tcp port 80' or 'host 192.0.2.1'")]
 
 
@@ -66,11 +65,12 @@ def row(pkt: Packet, index: int, detail: bool = False) -> dict[str, Any]:
     """One flat row per packet: position, addresses, protocol, ports, length and a summary line."""
     ip = pkt.getlayer(scapy.IP) or pkt.getlayer(scapy.IPv6)
     l4 = pkt.getlayer(scapy.TCP) or pkt.getlayer(scapy.UDP)
+    wifi = pkt.getlayer(scapy.Dot11)  # a WiFi frame names its sender and receiver addr2 and addr1
     out = {
         "index": index,
         "time": float(pkt.time),
-        "src": ip.src if ip else getattr(pkt, "src", None),
-        "dst": ip.dst if ip else getattr(pkt, "dst", None),
+        "src": ip.src if ip else wifi.addr2 if wifi else getattr(pkt, "src", None),
+        "dst": ip.dst if ip else wifi.addr1 if wifi else getattr(pkt, "dst", None),
         "proto": proto_of(pkt),
         "sport": l4.sport if l4 else None,
         "dport": l4.dport if l4 else None,
@@ -102,14 +102,3 @@ def pcap_read(pcap: PcapName, offset: Annotated[int, Field(ge=0)] = 0, limit: Co
     """
     pkts = matching(load(pcap), filter)
     return {"total": len(pkts), "packets": [row(p, i, detail) for i, p in pkts[offset : offset + limit]]}
-
-
-@mcp.tool
-def pcap_write(pcap: PcapName, packets: Annotated[list[Layers], Field(min_length=1, max_length=MAX_PACKETS)], append: bool = False) -> dict[str, Any]:
-    """Advanced. Write custom packets to a pcap in the captures directory.
-
-    Each packet is a layer list as used by craft. Start each one at Ether so the file's link type is correct.
-    """
-    path = pcap_path(pcap)
-    scapy.wrpcap(str(path), [build(p) for p in packets], append=append)
-    return {"saved": path.name, "written": len(packets)}

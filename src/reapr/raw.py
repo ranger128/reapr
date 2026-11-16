@@ -7,7 +7,7 @@ import scapy.all as scapy
 from pydantic import Field
 from scapy.packet import NoPayload, Packet
 
-from .app import MAX_PACKETS, Count, Iface, Timeout, mcp, on
+from .app import MAX_PACKETS, Count, Detail, Iface, Timeout, mcp, on
 
 Layers = Annotated[
     list[dict[str, Any]],
@@ -19,28 +19,53 @@ Layers = Annotated[
             'layer, e.g. [{"layer": "IP", "dst": "192.0.2.1"}, {"layer": "TCP", "dport": 80, '
             '"flags": "S"}]. A list value such as "dport": [22, 80] expands into one packet '
             'per value. Binary values are strings prefixed with "hex:", e.g. '
-            '{"layer": "Raw", "load": "hex:deadbeef"}.'
+            '{"layer": "Raw", "load": "hex:deadbeef"}. A field that holds packets takes a list of '
+            'layer lists, e.g. {"layer": "DNS", "qd": [[{"layer": "DNSQR", "qname": "example.com"}]]}, '
+            'and option pairs are two-item lists, e.g. {"layer": "DHCP", "options": '
+            '[["message-type", "discover"], "end"]}.'
         ),
     ),
 ]
 
 
-def _decode(value: Any) -> Any:
+def _is_layers(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(v, dict) and "layer" in v for v in value)
+
+
+def _decode(value: Any, nested: bool = False) -> Any:
+    """Turn a JSON field value into what Scapy expects."""
     if isinstance(value, str) and value.startswith("hex:"):
         return bytes.fromhex(value[4:])
+    if _is_layers(value):  # a packet held in a field, e.g. a DNS question
+        return build(value)
     if isinstance(value, list):
-        return [_decode(v) for v in value]
+        items = [_decode(v, True) for v in value]
+        return tuple(items) if nested else items  # Scapy wants option pairs, e.g. DHCP's, as tuples
     return value
 
 
 def _encode(value: Any) -> Any:
+    """Turn a Scapy field value into JSON that _decode reads back."""
+    if isinstance(value, Packet):
+        return layers_of(value)
     if isinstance(value, bytes):
-        return "hex:" + value.hex()
+        # Names and text read better as text; Scapy takes a string for a bytes field.
+        text = value.decode("ascii", "ignore")
+        return text if len(text) == len(value) and text.isprintable() and not text.startswith("hex:") else "hex:" + value.hex()
     if isinstance(value, (list, tuple)):
         return [_encode(v) for v in value]
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     return str(value)
+
+
+def layers_of(pkt: Packet) -> list[dict[str, Any]]:
+    """A packet as the JSON layer list that build accepts."""
+    out = []
+    while not isinstance(pkt, NoPayload):
+        out.append({"layer": type(pkt).__name__, **{f.name: _encode(pkt.getfieldval(f.name)) for f in pkt.fields_desc}})
+        pkt = pkt.payload
+    return out
 
 
 def build(layers: list[dict[str, Any]]) -> Packet:
@@ -55,7 +80,7 @@ def build(layers: list[dict[str, Any]]) -> Packet:
         try:
             layer = cls(**{k: _decode(v) for k, v in fields.items()})
         except AttributeError as e:
-            raise ValueError(f"{name} has no field {e}") from None
+            raise ValueError(f"{name} has no field {e}; its fields are {', '.join(f.name for f in cls.fields_desc)}") from None
         pkt = layer if pkt is None else pkt / layer
     # Lists and CIDR targets expand into many packets; keep one call bounded.
     if len(list(islice(pkt, MAX_PACKETS + 1))) > MAX_PACKETS:
@@ -68,12 +93,7 @@ def describe(pkt: Packet, detail: bool = True) -> dict[str, Any]:
     out: dict[str, Any] = {"summary": pkt.summary(), "time": float(pkt.time)}
     if detail:
         out["hex"] = bytes(pkt).hex()
-        out["layers"] = []
-        layer = pkt
-        while not isinstance(layer, NoPayload):
-            fields = {f.name: _encode(layer.getfieldval(f.name)) for f in layer.fields_desc}
-            out["layers"].append({"layer": type(layer).__name__, **fields})
-            layer = layer.payload
+        out["layers"] = layers_of(pkt)
     return out
 
 
@@ -99,15 +119,16 @@ def send(layers: Layers, layer2: bool = False, count: Count = 1, interval: Annot
 
 
 @mcp.tool
-def send_recv(layers: Layers, layer2: bool = False, timeout: Timeout = 2, retry: Annotated[int, Field(ge=0, le=5)] = 0, multi: bool = False, iface: Iface = None) -> dict[str, Any]:
+def send_recv(layers: Layers, layer2: bool = False, timeout: Timeout = 2, retry: Annotated[int, Field(ge=0, le=5)] = 0, multi: bool = False, iface: Iface = None, detail: Detail = False) -> dict[str, Any]:
     """Advanced. Send a custom packet and collect the replies. Prefer ping, tcp_probe, udp_probe, dns_query or traceroute when they fit.
 
-    Returns `answered` as pairs of sent and received packets with full fields, and `unanswered` as summaries.
+    Returns `answered` as pairs of sent and received packets, and `unanswered`, each as a summary and time.
+    Set detail for the hex and fields of the answered pairs, which is large when the packet expands into many.
     Set layer2 when the list starts at Ether, and multi to accept several replies per packet.
     """
     pkt = build(layers)
     ans, unans = (scapy.srp if layer2 else scapy.sr)(pkt, timeout=timeout, retry=retry, multi=multi, verbose=False, **on(iface))
     return {
-        "answered": [{"sent": describe(s), "received": describe(r)} for s, r in ans],
+        "answered": [{"sent": describe(s, detail), "received": describe(r, detail)} for s, r in ans],
         "unanswered": [describe(p, detail=False) for p in unans],
     }
