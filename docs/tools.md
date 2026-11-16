@@ -232,9 +232,12 @@ Suggested build order, one PR each:
 4. WiFi: `channels` and `pcap` on `wifi_scan`, then `wifi_client_scan`.
 5. Bluetooth: `bt_list`, `bt_set_power`, `ble_scan`, `ble_capture`, `bt_scan`.
 
+## Decisions
+
+1. **Renames.** The seven existing names change now, while the tool list is small.
+2. **`capture`**, not `sniff`.
+3. **Raw tools on radios.** `send` and `send_recv` do not special-case monitor-mode interfaces. They are escape hatches and stay general.
+
 ## Open questions
 
-1. **Renames.** Is breaking the seven existing names acceptable? Recommended: yes, now, while the tool list is small.
-2. **`sniff` or `capture`.** `capture` matches the verb table, but `sniff` is the word Scapy users know. Recommended: `capture`.
-3. **Raw tools on radios.** `send` on a monitor-mode interface could transmit 802.11 frames, which the WiFi scope above excludes. Recommended: `send` and `send_recv` refuse monitor-mode interfaces.
-4. **`ble_scan` default.** Passive hears less (often no device name) but transmits nothing. Recommended: passive by default, `active=true` to opt in.
+1. **`ble_scan` default.** Passive transmits nothing but sees only the advertisement itself, so many devices show up without a name. Active also sends a scan request to each advertiser, as a phone does, and gets the scan response where most names live. Recommended: passive by default, `active=true` to opt in.
