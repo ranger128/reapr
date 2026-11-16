@@ -25,7 +25,7 @@ async def test_tools_are_exposed():
         names = {t.name for t in await client.list_tools()}
     assert names == {
         "iface_list", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
-        "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan",
+        "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan", "wifi_client_scan",
         "ping_scan", "ndp_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
         "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "decode",
         "craft", "send", "send_recv", "pcap_write",
@@ -244,9 +244,38 @@ async def test_wifi_scan_lists_strongest_first_and_never_sends(tmp_path, monkeyp
     assert [(a["ssid"], a["bssid"], a["signal_dbm"]) for a in out["access_points"]] == [
         ("near", "02:00:00:00:00:01", -40), ("far", "02:00:00:00:00:02", -75),
     ]
-    for bad in ("wlan0", "nope", "../wlan0mon"):
+    for bad in ({"iface": "wlan0"}, {"iface": "nope"}, {"iface": "../wlan0mon"}, {}, {"iface": "wlan0mon", "pcap": "x.pcap"}):
         with pytest.raises(ToolError):
-            await call("wifi_scan", iface=bad)
+            await call("wifi_scan", **bad)
+
+    # Hopping retunes before each dwell, shares the time between channels and saves what it heard.
+    tuned, dwells = [], []
+    monkeypatch.setattr(wifi, "run", lambda *args: tuned.append(args[-1]))
+    monkeypatch.setattr(scapy, "sniff", lambda prn, timeout, **kw: (dwells.append(timeout), [prn(f) for f in frames[:1]]))
+    out = await call("wifi_scan", iface="wlan0mon", seconds=6, channels=[1, 6, 11], save_as="air.pcap")
+    assert (tuned, dwells, out["saved"], out["count"]) == (["1", "6", "11"], [2, 2, 2], "air.pcap", 1)
+    # The saved capture gives the same rows offline.
+    assert (await call("wifi_scan", pcap="air.pcap"))["access_points"] == out["access_points"]
+
+
+async def test_wifi_client_scan(captures):
+    AP, PHONE, LAPTOP = "02:00:00:00:00:01", "b8:27:eb:00:00:05", "02:00:00:00:00:07"
+    radio = lambda dbm: scapy.RadioTap(present="dBm_AntSignal", dBm_AntSignal=dbm)
+    probe = lambda ssid: radio(-60) / scapy.Dot11(type=0, subtype=4, addr1="ff:ff:ff:ff:ff:ff", addr2=LAPTOP, addr3="ff:ff:ff:ff:ff:ff") / scapy.Dot11ProbeReq() / scapy.Dot11Elt(ID="SSID", info=ssid)
+    frames = [
+        probe("home"), probe("home"), probe(""), probe("cafe"),
+        radio(-50) / scapy.Dot11(type=2, FCfield="to_DS", addr1=AP, addr2=PHONE, addr3=AP),
+        radio(-30) / scapy.Dot11(type=2, FCfield="from_DS", addr1=PHONE, addr2=AP, addr3=AP),  # the access point's signal, not the phone's
+        radio(-30) / scapy.Dot11(type=2, FCfield="from_DS", addr1="ff:ff:ff:ff:ff:ff", addr2=AP, addr3=AP),
+        beacon("home", AP, -30, DS6),
+    ]
+    scapy.wrpcap(str(captures / "air.pcap"), frames)
+    out = await call("wifi_client_scan", pcap="air.pcap")
+    assert out == {"count": 2, "saved": None, "clients": [
+        {"mac": PHONE, "vendor": "Raspberry Pi Foundation", "bssid": AP, "probed_ssids": [], "signal_dbm": -50, "frames": 2},
+        {"mac": LAPTOP, "vendor": None, "bssid": None, "probed_ssids": ["home", "cafe"], "signal_dbm": -60, "frames": 4},
+    ]}
+    assert [c["mac"] for c in (await call("wifi_client_scan", pcap="air.pcap", bssid=AP.upper()))["clients"]] == [PHONE]
 
 
 IW_DEV = """phy#1

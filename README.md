@@ -28,7 +28,8 @@ reapr runs [Scapy](https://scapy.net) in a Docker container and exposes it as tw
 | `wifi_list` | none | A row per wireless interface: `name`, `phy`, `mac`, `mode`, `channel`, `monitor_capable`. |
 | `wifi_set_mode` | `iface`, `mode` | Switches the interface to `managed` or `monitor` mode. |
 | `wifi_set_channel` | `iface`, `channel` | Tunes a monitor-mode interface to a channel. |
-| `wifi_scan` | `iface`, `seconds` | A row per nearby WiFi access point: `ssid`, `bssid`, `channel`, `signal_dbm`, `encryption`. Receive-only. |
+| `wifi_scan` | `iface` or `pcap`, `seconds`, `channels`, `save_as` | A row per nearby WiFi access point: `ssid`, `bssid`, `channel`, `signal_dbm`, `encryption`. Receive-only. |
+| `wifi_client_scan` | `iface` or `pcap`, `seconds`, `channels`, `bssid`, `save_as` | A row per nearby WiFi client: `mac`, `vendor`, `bssid`, `probed_ssids`, `signal_dbm`, `frames`. Receive-only. |
 | `capture` | `seconds`, `count`, `filter`, `save_as` | A row per packet: `index`, `time`, `src`, `dst`, `proto`, `sport`, `dport`, `length`, `summary`. |
 | `pcap_list` | none | A row per saved capture: `name`, `bytes`, `modified`. |
 | `pcap_stats` | `pcap` | Packet and byte counts, time range, and rows per protocol and per busiest host. |
@@ -47,8 +48,10 @@ It needs a wireless adapter that supports monitor mode. Many built-in laptop car
 
 1. `wifi_list` shows each wireless interface, its current mode and channel, and whether it is `monitor_capable`.
 2. `wifi_set_mode` with `mode: "monitor"` switches the adapter over. This disconnects it from its WiFi network until you set it back to `managed`, so use a spare adapter rather than the one carrying your connection.
-3. `wifi_set_channel` tunes the radio. A radio hears one channel at a time, so scan channels 1, 6 and 11 for 2.4 GHz, and 36, 40, 44, 48 and 149 to 165 for 5 GHz, to build the full list.
-4. `wifi_scan` listens on the current channel.
+3. `wifi_scan` listens. A radio hears one channel at a time, so pass `channels` to hop: `[1, 6, 11]` covers 2.4 GHz, and 36, 40, 44, 48 and 149 to 165 are the common 5 GHz channels. Without `channels` it stays where `wifi_set_channel` last tuned it.
+4. `wifi_client_scan` lists the phones, laptops and other clients it hears, and which network each is on. Pass a `bssid` from `wifi_scan` to see one network's clients.
+
+Both scans can keep everything they heard with `save_as`, and both accept `pcap` in place of `iface` to analyse a saved capture again.
 
 With `--network host` and `NET_ADMIN`, as in the commands below, the container sees and can configure the host's interfaces, so no extra passthrough flag is needed. If NetworkManager is running on the host it may switch the adapter back to managed; tell it to leave the adapter alone with `nmcli device set wlan1 managed no`. On Docker Desktop for macOS and Windows the container runs in a VM that cannot see the host's wireless card, so run reapr on a Linux machine, or in a Linux VM with a USB adapter attached to it.
 
@@ -139,7 +142,7 @@ src/reapr/probes.py    simple tools: iface_list, arp_scan, ping, tcp_probe, udp_
 src/reapr/discover.py  ping_scan, ndp_scan, dhcp_scan, mdns_scan, mdns_query, ssdp_scan
 src/reapr/capture.py   capture, pcap_read, pcap_write
 src/reapr/pcap.py      pcap_list, pcap_stats, pcap_flows, pcap_filter, decode
-src/reapr/wifi.py      wifi_list, wifi_set_mode, wifi_set_channel, wifi_scan
+src/reapr/wifi.py      wifi_list, wifi_set_mode, wifi_set_channel, wifi_scan, wifi_client_scan
 src/reapr/raw.py       advanced tools: craft, send, send_recv
 src/reapr/server.py    entry point
 tests/                 unit tests
