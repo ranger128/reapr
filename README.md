@@ -30,6 +30,11 @@ reapr runs [Scapy](https://scapy.net) in a Docker container and exposes it as tw
 | `wifi_set_channel` | `iface`, `channel` | Tunes a monitor-mode interface to a channel. |
 | `wifi_scan` | `iface` or `pcap`, `seconds`, `channels`, `save_as` | A row per nearby WiFi access point: `ssid`, `bssid`, `channel`, `signal_dbm`, `encryption`. Receive-only. |
 | `wifi_client_scan` | `iface` or `pcap`, `seconds`, `channels`, `bssid`, `save_as` | A row per nearby WiFi client: `mac`, `vendor`, `bssid`, `probed_ssids`, `signal_dbm`, `frames`. Receive-only. |
+| `bt_list` | none | A row per Bluetooth adapter: `adapter`, `address`, `powered`, `le_capable`. |
+| `bt_set_power` | `adapter`, `on` | Switches an adapter on or off. |
+| `ble_scan` | `adapter` or `pcap`, `seconds`, `active`, `save_as` | A row per nearby BLE device: `address`, `address_type`, `name`, `rssi_dbm`, `connectable`, `services`, `manufacturer`, `tx_power_dbm`, `beacon`, `adverts`. |
+| `ble_capture` | `adapter`, `seconds`, `count`, `active`, `save_as` | A row per BLE advertisement: `index`, `time`, `address`, `address_type`, `type`, `rssi_dbm`, `data`. |
+| `bt_scan` | `adapter`, `seconds` | A row per discoverable classic Bluetooth device: `address`, `name`, `device_class`, `rssi_dbm`. |
 | `capture` | `seconds`, `count`, `filter`, `save_as` | A row per packet: `index`, `time`, `src`, `dst`, `proto`, `sport`, `dport`, `length`, `summary`. |
 | `pcap_list` | none | A row per saved capture: `name`, `bytes`, `modified`. |
 | `pcap_stats` | `pcap` | Packet and byte counts, time range, and rows per protocol and per busiest host. |
@@ -54,6 +59,16 @@ It needs a wireless adapter that supports monitor mode. Many built-in laptop car
 Both scans can keep everything they heard with `save_as`, and both accept `pcap` in place of `iface` to analyse a saved capture again.
 
 With `--network host` and `NET_ADMIN`, as in the commands below, the container sees and can configure the host's interfaces, so no extra passthrough flag is needed. If NetworkManager is running on the host it may switch the adapter back to managed; tell it to leave the adapter alone with `nmcli device set wlan1 managed no`. On Docker Desktop for macOS and Windows the container runs in a VM that cannot see the host's wireless card, so run reapr on a Linux machine, or in a Linux VM with a USB adapter attached to it.
+
+### Bluetooth
+
+`ble_scan` lists the Bluetooth Low Energy devices around you, like the device list in a phone's Bluetooth settings, and `bt_scan` does the same for classic Bluetooth devices that are set to discoverable.
+
+1. `bt_list` shows each adapter and whether it is `powered`. `bt_set_power` switches one on.
+2. `ble_scan` scans for a few seconds. By default it also asks each device for its scan response, which is where most device names are. Pass `active: false` to only listen and transmit nothing.
+3. `ble_capture` returns every advertisement as it was heard, for when you want the raw payloads. `decode` reads a row's `data` with `first_layer: "EIR_Hdr"`.
+
+The tools talk to the adapter's controller, so they see advertisements but not other devices' connections. Phones and wearables rotate their random address every few minutes, so device counts are approximate. The container needs nothing beyond `--network host`, `NET_RAW` and `NET_ADMIN`, but it must run on a Linux host. If the host's own Bluetooth service is using the same adapter, its scanning can interfere, so a spare USB dongle works best.
 
 ### Advanced tools
 
@@ -140,6 +155,7 @@ The project is a small Python package managed with [uv](https://docs.astral.sh/u
 src/reapr/app.py       the MCP app and shared parameter types
 src/reapr/probes.py    simple tools: iface_list, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute
 src/reapr/discover.py  ping_scan, ndp_scan, dhcp_scan, mdns_scan, mdns_query, ssdp_scan
+src/reapr/bluetooth.py bt_list, bt_set_power, ble_scan, ble_capture, bt_scan
 src/reapr/capture.py   capture, pcap_read, pcap_write
 src/reapr/pcap.py      pcap_list, pcap_stats, pcap_flows, pcap_filter, decode
 src/reapr/wifi.py      wifi_list, wifi_set_mode, wifi_set_channel, wifi_scan, wifi_client_scan

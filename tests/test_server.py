@@ -4,7 +4,7 @@ from fastmcp.exceptions import ToolError
 
 import scapy.all as scapy
 
-from reapr import capture, discover, probes, server, wifi
+from reapr import bluetooth, capture, discover, probes, server, wifi
 
 SYN = [{"layer": "Ether"}, {"layer": "IP", "dst": "192.0.2.1"}, {"layer": "TCP", "dport": 80, "flags": "S"}]
 
@@ -27,6 +27,7 @@ async def test_tools_are_exposed():
         "iface_list", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
         "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan", "wifi_client_scan",
         "ping_scan", "ndp_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
+        "bt_list", "bt_set_power", "ble_scan", "ble_capture", "bt_scan",
         "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "decode",
         "craft", "send", "send_recv", "pcap_write",
     }
@@ -437,3 +438,96 @@ async def test_ndp_scan(heard):
 async def test_ping_scan_rejects_huge_networks():
     with pytest.raises(ToolError):
         await call("ping_scan", network="10.0.0.0/8")
+
+
+import errno
+import struct
+
+import scapy.layers.bluetooth as bt
+import scapy.layers.bluetooth4LE as le
+
+
+def eir(body):
+    return bt.EIR_Hdr() / body
+
+
+def le_report(addr, rssi, *elements, kind=0, random=False):
+    report = bt.HCI_LE_Meta_Advertising_Report(type=kind, addr_type=int(random), addr=addr, data=list(elements), rssi=rssi)
+    event = bt.HCI_Hdr(type=4) / bt.HCI_Event_Hdr(code=0x3E) / bt.HCI_Event_LE_Meta(event=2) / bt.HCI_LE_Meta_Advertising_Reports(reports=[report])
+    return bt.HCI_Hdr(bytes(event))  # round-trip, as if it came from the adapter
+
+
+SENSOR, TAG = "02:00:00:00:00:01", "02:00:00:00:00:02"
+HEARD = [
+    le_report(SENSOR, -70, eir(bt.EIR_Flags(flags=6)), eir(bt.EIR_CompleteList16BitServiceUUIDs(svc_uuids=[0x180F])), eir(bt.EIR_ShortenedLocalName(local_name=b"Sens"))),
+    le_report(SENSOR, -60, eir(bt.EIR_CompleteLocalName(local_name=b"Sensor")), eir(bt.EIR_TX_Power_Level(level=4)), kind=4),
+    le_report(TAG, -40, eir(bt.EIR_Manufacturer_Specific_Data(company_identifier=0x004C) / scapy.Raw(b"\x02\x15" + bytes(21))), kind=3, random=True),
+]
+
+
+@pytest.fixture
+def radio(monkeypatch):
+    asked = []
+    monkeypatch.setattr(bluetooth, "le_listen", lambda adapter, seconds, active, count=0: (asked.append((adapter, seconds, active, count)), HEARD)[1])
+    return asked
+
+
+async def test_ble_scan_folds_adverts_into_devices_and_reads_its_own_pcap(radio):
+    out = await call("ble_scan", adapter="hci0", seconds=5, save_as="ble.pcap")
+    assert radio == [("hci0", 5, True, 0)]
+    assert (out["count"], out["saved"]) == (2, "ble.pcap")
+    assert out["devices"] == [
+        {"address": TAG, "address_type": "random", "name": None, "rssi_dbm": -40, "connectable": False, "services": [],
+         "manufacturer": "Apple, Inc.", "tx_power_dbm": None, "beacon": "ibeacon", "adverts": 1},
+        {"address": SENSOR, "address_type": "public", "name": "Sensor", "rssi_dbm": -60, "connectable": True, "services": ["180f"],
+         "manufacturer": None, "tx_power_dbm": 4, "beacon": None, "adverts": 2},
+    ]
+    assert (await call("ble_scan", pcap="ble.pcap"))["devices"] == out["devices"]
+    for bad in ({}, {"adapter": "hci0", "pcap": "ble.pcap"}):
+        with pytest.raises(ToolError):
+            await call("ble_scan", **bad)
+
+
+async def test_ble_scan_reads_radio_sniffer_captures(captures):
+    air = le.BTLE() / le.BTLE_ADV(TxAdd=1, PDU_type=0) / le.BTLE_ADV_IND(AdvA=TAG, data=[eir(bt.EIR_CompleteLocalName(local_name=b"Tag"))])
+    scapy.wrpcap(str(captures / "air.pcap"), [air])
+    device = (await call("ble_scan", pcap="air.pcap"))["devices"][0]
+    assert (device["address"], device["address_type"], device["name"], device["connectable"]) == (TAG, "random", "Tag", True)
+
+
+async def test_ble_capture_rows_feed_decode(radio):
+    out = await call("ble_capture", adapter="hci0", count=50, active=False)
+    assert radio == [("hci0", 10, False, 50)]
+    assert [(p["index"], p["address"], p["type"], p["rssi_dbm"]) for p in out["packets"]] == [(0, SENSOR, "adv_ind", -70), (1, SENSOR, "scan_rsp", -60), (2, TAG, "adv_nonconn_ind", -40)]
+    name = await call("decode", hex=out["packets"][1]["data"], first_layer="EIR_Hdr")
+    assert name["layers"][1]["local_name"] == "hex:" + b"Sensor".hex()
+
+
+def test_inquiry_rows():
+    hdr = lambda code: bt.HCI_Hdr(type=4) / bt.HCI_Event_Hdr(code=code)
+    ext = hdr(0x2F) / bt.HCI_Event_Extended_Inquiry_Result(num_response=1, bd_addr=TAG, device_class=0x5A020C, rssi=-50, eir_data=[eir(bt.EIR_CompleteLocalName(local_name=b"Pixel"))])
+    plain = hdr(0x22) / bt.HCI_Event_Inquiry_Result_With_Rssi(num_response=1, bd_addr=[SENSOR], page_scan_repetition_mode=[1], reserved=[0], device_class=[0x240404], clock_offset=[0], rssi=[-80])
+    assert bluetooth.inquiry_rows([bt.HCI_Hdr(bytes(p)) for p in (ext, plain, plain)]) == [
+        {"address": TAG, "name": "Pixel", "device_class": "phone", "rssi_dbm": -50},
+        {"address": SENSOR, "name": None, "device_class": "audio/video", "rssi_dbm": -80},
+    ]
+
+
+async def test_bt_list_and_set_power(tmp_path, monkeypatch):
+    (tmp_path / "hci0").mkdir()
+    monkeypatch.setattr(bluetooth, "SYSFS", tmp_path)
+    calls = []
+
+    def fake_control(request, arg):
+        calls.append((request, arg if isinstance(arg, int) else None))
+        if request == bluetooth.HCIDEVUP:
+            raise OSError(errno.EALREADY, "Operation already in progress")
+        return struct.pack("H8s6sIB8s", 0, b"hci0", bytes.fromhex("0605040302aa"), 1, 1, bytes([0, 0, 0, 0, 0x40, 0, 0, 0])) + bytes(60)
+
+    monkeypatch.setattr(bluetooth, "control", fake_control)
+    assert await call("bt_list") == {"count": 1, "adapters": [{"adapter": "hci0", "address": "aa:02:03:04:05:06", "powered": True, "le_capable": True}]}
+    assert await call("bt_set_power", adapter="hci0", on=True) == {"adapter": "hci0", "powered": True}
+    assert calls[-1] == (bluetooth.HCIDEVUP, 0)
+    for bad in ("hci9", "../hci0", "eth0"):
+        with pytest.raises(ToolError):
+            await call("bt_set_power", adapter=bad, on=False)
