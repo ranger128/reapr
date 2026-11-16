@@ -93,12 +93,19 @@ The server listens on `http://127.0.0.1:8000/mcp`. Change the bind address and p
 
 ## Development
 
-The project is a single module, [`server.py`](server.py), managed with [uv](https://docs.astral.sh/uv/).
+The project is a small Python package managed with [uv](https://docs.astral.sh/uv/).
+
+```
+src/reapr/server.py    the MCP server and all eight tools
+tests/                 unit tests
+Dockerfile             container image
+compose.yaml           streamable HTTP service
+```
 
 ```sh
-uv run pytest                  # tests (no root needed)
-sudo uv run server.py          # run on the host over stdio
-sudo uv run server.py --http   # run on the host over HTTP
+uv run pytest             # tests (no root needed)
+sudo uv run reapr         # run on the host over stdio
+sudo uv run reapr --http  # run on the host over HTTP
 ```
 
 Sending and sniffing outside Docker need root and libpcap.
