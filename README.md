@@ -141,6 +141,23 @@ docker compose up --build
 
 The server listens on `http://127.0.0.1:8000/mcp`. Change the bind address and port with `--host` and `--port`. There is no authentication, so keep it on loopback or a network you trust.
 
+### Tailscale
+
+Optional. Put a [Tailscale auth key](https://tailscale.com/kb/1085/auth-keys) in `.env` and start reapr as usual:
+
+```sh
+cp .env.example .env   # then set TS_AUTHKEY=tskey-auth-...
+docker compose up --build
+```
+
+The container joins your tailnet as `reapr` (change it with `TS_HOSTNAME`) with whatever tags the key carries, and the MCP server is reachable from your other tailnet devices at `http://reapr:8000/mcp`, or by the Tailscale IP printed in the logs. There is no interface to pick and nothing to edit in `compose.yaml`. Without `TS_AUTHKEY`, Tailscale never starts.
+
+- The server still listens only on loopback. Tailscale forwards the port, so it is reachable from the host and the tailnet but not from the LAN. It has no authentication of its own, so restrict who can reach it with your tailnet's access rules.
+- Because the container uses host networking, the `tailscale0` interface appears on the host and reapr's tools can use it, for example `ping` or `tcp_probe` against a tailnet peer.
+- The node's identity is kept in the `tailscale` volume, so restarts reuse the same node. The key is only needed for the first join. `docker compose down -v` forgets the node.
+- If the host already runs Tailscale, reapr leaves it alone and does not start its own.
+- For stdio, add `-e TS_AUTHKEY --device /dev/net/tun -v reapr-tailscale:/var/lib/tailscale` to the `docker run` arguments. Without `/dev/net/tun` Tailscale falls back to userspace networking: the tailnet can still reach the container, but there is no `tailscale0` for the tools to send through.
+
 ## How it runs
 
 - **Host networking** lets Scapy see and use the host's real interfaces. This works on Linux. On Docker Desktop for macOS and Windows, "host" is the Docker VM, so the container will not see your LAN directly.
@@ -163,6 +180,7 @@ src/reapr/raw.py       advanced tools: craft, send, send_recv
 src/reapr/server.py    entry point
 tests/                 unit tests
 Dockerfile             container image
+docker-entrypoint.sh   joins the tailnet when TS_AUTHKEY is set, then starts reapr
 compose.yaml           streamable HTTP service
 ```
 
