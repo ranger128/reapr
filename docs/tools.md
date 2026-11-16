@@ -90,7 +90,7 @@ Errors are plain messages that name the next tool to call, as today (`wlan1 is n
 
 ## The tool list
 
-35 tools. **New** marks tools that do not exist yet, and **renamed** marks existing ones whose name changes to fit the rule.
+34 tools. **New** marks tools that do not exist yet, and **renamed** marks existing ones whose name changes to fit the rule.
 
 ### Local adapters
 
