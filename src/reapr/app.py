@@ -12,6 +12,7 @@ mcp = FastMCP(
     instructions=(
         "Network probing tools built on Scapy, named <noun>_<verb>: list shows what this machine has, "
         "scan finds things, probe tests targets you name, query asks a service one question. "
+        "To find what else is on the network use ping_scan, ndp_scan, dhcp_scan, mdns_scan and ssdp_scan. "
         "Start with iface_list, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute, capture and pcap_read. "
         "For a saved capture go pcap_stats, pcap_flows, pcap_filter, pcap_read, then decode for one packet. "
         "For nearby WiFi networks use wifi_list, wifi_set_mode, wifi_set_channel and wifi_scan. "

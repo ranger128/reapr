@@ -14,6 +14,12 @@ reapr runs [Scapy](https://scapy.net) in a Docker container and exposes it as tw
 | --- | --- | --- |
 | `iface_list` | none | Local interfaces with MAC and IP addresses, and the IPv4 routes. |
 | `arp_scan` | `network` | A row per live host on the local subnet: `ip`, `mac`, `vendor`. |
+| `ping_scan` | `network` | A row per host that answers ICMP: `ip`, `rtt_ms`, `ttl`. For subnets behind a router. |
+| `ndp_scan` | none | A row per IPv6 host on the local link: `ip`, `mac`, `vendor`. |
+| `dhcp_scan` | none | A row per DHCP server: `ip`, `mac`, `offered_ip`, `netmask`, `router`, `dns`, `domain`, `lease_seconds`. Never takes the lease. |
+| `mdns_scan` | `service` | A row per mDNS service: `ip`, `name`, `service`, `host`, `port`, `info`. |
+| `mdns_query` | `name`, `type` | The same answer rows as `dns_query`, for `.local` names, each with the responder's `ip`. |
+| `ssdp_scan` | `target` | A row per UPnP device or service: `ip`, `server`, `st`, `usn`, `location`. |
 | `ping` | `host`, `count` | `alive`, plus a row per reply: `seq`, `ttl`, `rtt_ms`. |
 | `tcp_probe` | `host`, `ports` | A row per port: `port`, `proto`, `state` (`open`, `closed` or `filtered`). |
 | `udp_probe` | `host`, `ports` | A row per port: `port`, `proto`, `state` (`open`, `closed`, `filtered` or `open\|filtered`). |
@@ -130,6 +136,7 @@ The project is a small Python package managed with [uv](https://docs.astral.sh/u
 ```
 src/reapr/app.py       the MCP app and shared parameter types
 src/reapr/probes.py    simple tools: iface_list, arp_scan, ping, tcp_probe, udp_probe, dns_query, traceroute
+src/reapr/discover.py  ping_scan, ndp_scan, dhcp_scan, mdns_scan, mdns_query, ssdp_scan
 src/reapr/capture.py   capture, pcap_read, pcap_write
 src/reapr/pcap.py      pcap_list, pcap_stats, pcap_flows, pcap_filter, decode
 src/reapr/wifi.py      wifi_list, wifi_set_mode, wifi_set_channel, wifi_scan
