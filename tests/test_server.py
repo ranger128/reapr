@@ -4,7 +4,7 @@ from fastmcp.exceptions import ToolError
 
 import scapy.all as scapy
 
-from reapr import capture, probes, server
+from reapr import capture, probes, server, wifi
 
 SYN = [{"layer": "Ether"}, {"layer": "IP", "dst": "192.0.2.1"}, {"layer": "TCP", "dport": 80, "flags": "S"}]
 
@@ -25,6 +25,7 @@ async def test_tools_are_exposed():
         names = {t.name for t in await client.list_tools()}
     assert names == {
         "interfaces", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
+        "wifi_interfaces", "set_wifi_mode", "set_wifi_channel", "wifi_scan",
         "sniff", "read_pcap", "craft", "send", "send_recv", "write_pcap",
     }
 
@@ -117,3 +118,143 @@ def test_dns_answers_are_flat():
 async def test_probes_reject_bad_input(tool, args):
     with pytest.raises(ToolError):
         await call(tool, **args)
+
+
+def beacon(ssid, bssid, signal, *elts, freq=2437, kind=scapy.Dot11Beacon, cap="ESS+privacy"):
+    pkt = scapy.RadioTap(present="Channel+dBm_AntSignal", ChannelFrequency=freq, dBm_AntSignal=signal)
+    pkt /= scapy.Dot11(type=0, subtype=8 if kind is scapy.Dot11Beacon else 5, addr1="ff:ff:ff:ff:ff:ff", addr2=bssid, addr3=bssid)
+    pkt /= kind(cap=cap) / scapy.Dot11Elt(ID="SSID", info=ssid)
+    for elt in elts:
+        pkt /= elt
+    return scapy.RadioTap(bytes(pkt))  # round-trip, as if it came off the air
+
+
+DS6 = scapy.Dot11Elt(ID="DSset", info=bytes([6]))
+RSN = scapy.Dot11EltRSN(group_cipher_suite=scapy.RSNCipherSuite(cipher=4), pairwise_cipher_suites=[scapy.RSNCipherSuite(cipher=4)], akm_suites=[scapy.AKMSuite(suite=2)])
+
+
+def test_ap_row():
+    assert wifi.ap_row(beacon("home", "02:00:00:00:00:01", -42, DS6, RSN)) == {
+        "ssid": "home", "bssid": "02:00:00:00:00:01", "channel": 6, "signal_dbm": -42, "encryption": "WPA2/PSK",
+    }
+    # Open 5 GHz network with no channel element: the channel comes from the radio frequency.
+    row = wifi.ap_row(beacon("cafe", "02:00:00:00:00:02", -70, freq=5180, cap="ESS"))
+    assert (row["channel"], row["encryption"]) == (36, "OPN")
+    assert wifi.ap_row(beacon("\x00\x00\x00", "02:00:00:00:00:03", -60, DS6))["ssid"] == ""
+    assert wifi.ap_row(scapy.RadioTap() / scapy.Dot11(type=2)) is None
+
+
+@pytest.mark.parametrize("freq,channel", [(2412, 1), (2484, 14), (5180, 36), (5955, 1), (None, None)])
+def test_channel_of(freq, channel):
+    assert wifi.channel_of(freq) == channel
+
+
+async def test_wifi_scan_lists_strongest_first_and_never_sends(tmp_path, monkeypatch):
+    (tmp_path / "wlan0mon").mkdir()
+    (tmp_path / "wlan0mon" / "type").write_text("803\n")
+    (tmp_path / "wlan0").mkdir()
+    (tmp_path / "wlan0" / "type").write_text("1\n")
+    monkeypatch.setattr(wifi, "SYSFS", tmp_path)
+    frames = [
+        beacon("far", "02:00:00:00:00:02", -80, DS6),
+        beacon("", "02:00:00:00:00:01", -40, DS6, RSN),
+        beacon("near", "02:00:00:00:00:01", -55, DS6, RSN, kind=scapy.Dot11ProbeResp),
+        beacon("far", "02:00:00:00:00:02", -75, DS6),
+        scapy.RadioTap() / scapy.Dot11(type=2),
+    ]
+
+    def fake_sniff(prn, **kwargs):
+        assert kwargs == {"iface": "wlan0mon", "timeout": 3, "store": False}
+        for f in frames:
+            prn(f)
+
+    def no_tx(*a, **k):
+        raise AssertionError("wifi_scan must not transmit")
+
+    monkeypatch.setattr(scapy, "sniff", fake_sniff)
+    for name in ("send", "sendp", "sr", "srp", "sr1", "srp1"):
+        monkeypatch.setattr(scapy, name, no_tx)
+    out = await call("wifi_scan", interface="wlan0mon", seconds=3)
+    assert out["count"] == 2
+    assert [(a["ssid"], a["bssid"], a["signal_dbm"]) for a in out["access_points"]] == [
+        ("near", "02:00:00:00:00:01", -40), ("far", "02:00:00:00:00:02", -75),
+    ]
+    for bad in ("wlan0", "nope", "../wlan0mon"):
+        with pytest.raises(ToolError):
+            await call("wifi_scan", interface=bad)
+
+
+IW_DEV = """phy#1
+\tUnnamed/non-netdev interface
+\t\twdev 0x100000002
+\t\taddr 02:00:00:00:01:01
+\t\ttype P2P-device
+\tInterface wlan1
+\t\tifindex 4
+\t\taddr 02:00:00:00:01:00
+\t\ttype monitor
+\t\tchannel 6 (2437 MHz), width: 20 MHz (no HT), center1: 2437 MHz
+phy#0
+\tInterface wlan0
+\t\tifindex 3
+\t\taddr 02:00:00:00:00:00
+\t\tssid home
+\t\ttype managed
+"""
+PHY = "Wiphy phy{n}\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n{monitor}\tBand 1:\n\tsoftware interface modes (can always be added):\n\t\t * monitor\n"
+
+
+@pytest.fixture
+def iw(tmp_path, monkeypatch):
+    """Fake sysfs with wlan0, wlan1 and wired eth0, and record the iw/ip commands instead of running them."""
+    for name, is_wifi in (("wlan0", True), ("wlan1", True), ("eth0", False)):
+        (tmp_path / name / "phy80211").mkdir(parents=True) if is_wifi else (tmp_path / name).mkdir()
+    monkeypatch.setattr(wifi, "SYSFS", tmp_path)
+    ran = []
+
+    def fake_run(*args):
+        ran.append(" ".join(args))
+        if args == ("iw", "dev"):
+            return IW_DEV
+        if args[:2] == ("iw", "phy"):
+            return PHY.format(n=args[2][3:], monitor="\t\t * monitor\n" if args[2] == "phy1" else "")
+        return ""
+
+    monkeypatch.setattr(wifi, "run", fake_run)
+    return ran
+
+
+async def test_wifi_interfaces(iw):
+    assert (await call("wifi_interfaces"))["interfaces"] == [
+        {"name": "wlan1", "phy": "phy1", "mac": "02:00:00:00:01:00", "mode": "monitor", "channel": 6, "monitor_capable": True},
+        {"name": "wlan0", "phy": "phy0", "mac": "02:00:00:00:00:00", "mode": "managed", "channel": None, "monitor_capable": False},
+    ]
+
+
+async def test_set_wifi_mode_and_channel(iw):
+    assert await call("set_wifi_mode", interface="wlan1", mode="monitor") == {"interface": "wlan1", "mode": "monitor"}
+    assert await call("set_wifi_channel", interface="wlan1", channel=11) == {"interface": "wlan1", "channel": 11}
+    assert iw == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up", "iw dev wlan1 set channel 11"]
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("set_wifi_mode", {"interface": "eth0", "mode": "monitor"}),
+    ("set_wifi_mode", {"interface": "nope", "mode": "monitor"}),
+    ("set_wifi_mode", {"interface": "wlan1", "mode": "ap"}),
+    ("set_wifi_mode", {"interface": "../wlan1", "mode": "managed"}),
+    ("set_wifi_channel", {"interface": "eth0", "channel": 6}),
+    ("set_wifi_channel", {"interface": "wlan1", "channel": 0}),
+    ("set_wifi_channel", {"interface": "-h", "channel": 6}),
+])
+async def test_wifi_setters_reject_bad_input(iw, tool, args):
+    with pytest.raises(ToolError):
+        await call(tool, **args)
+    assert iw == []
+
+
+def test_run_reports_failures():
+    assert wifi.run("true") == ""
+    with pytest.raises(ValueError, match="failed"):
+        wifi.run("false")
+    with pytest.raises(ValueError, match="not installed"):
+        wifi.run("no-such-command-reapr")
