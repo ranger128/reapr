@@ -5,7 +5,7 @@
 
 **Scapy as a toolbox for AI agents, served over [MCP](https://modelcontextprotocol.io).**
 
-reapr exposes [Scapy](https://scapy.net) as 30 small tools for discovery, probing, capture, pcap analysis, WiFi, Bluetooth LE and raw packets. Each tool does one job and returns flat rows that feed the next tool, so agents can compose them into whatever they need.
+reapr exposes [Scapy](https://scapy.net) as 31 small tools for discovery, probing, capture, pcap analysis, WiFi, Bluetooth LE and raw packets. Each tool does one job and returns flat rows that feed the next tool, so agents can compose them into whatever they need.
 
 > [!WARNING]
 > reapr sends and captures real traffic. Use it only on networks you own or are authorized to test. The MCP server has **no authentication**, so keep it on loopback or behind your tailnet's access rules.
@@ -106,6 +106,22 @@ Use the same `docker` command and arguments in your client's `mcpServers` config
 | `REAPR_CAPTURES` | `/captures` in the image | Directory for saved pcaps. |
 | `TS_AUTHKEY` | unset | Tailscale auth key. Tailscale only starts when this is set. |
 | `TS_HOSTNAME` | `reapr` | Node name on the tailnet. |
+| `REAPR_UPLOAD_URL` | unset | Where `pcap_upload` POSTs a pcap, with `{filename}` standing for its name. Uploads are off while unset. |
+| `REAPR_UPLOAD_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with each upload. |
+
+### Uploading pcaps
+
+`pcap_upload` sends a saved pcap to any HTTP endpoint you run or use. For each upload reapr makes one request:
+
+```http
+POST <REAPR_UPLOAD_URL, with {filename} replaced by the URL-encoded pcap name>
+Content-Type: application/octet-stream
+Authorization: Bearer <REAPR_UPLOAD_TOKEN>   (only when set)
+
+<the pcap file's raw bytes>
+```
+
+Any 2xx answer counts as success; anything else is reported back with the start of the response body. The agent only names the pcap, so the URL and token never reach it. Query parameters in the URL are kept, so receivers that need extra options can take them there. Compose passes both variables from `.env`; for stdio, add `-e REAPR_UPLOAD_URL -e REAPR_UPLOAD_TOKEN` to `docker run`.
 
 ### Tailscale
 
@@ -120,7 +136,7 @@ Tools are named `<noun>_<verb>`: `list` shows what this machine has, `scan` find
 | Interfaces | `iface_list` |
 | Discovery | `arp_scan`, `ping_scan`, `dhcp_scan`, `mdns_scan`, `ssdp_scan` |
 | Probes and queries | `ping`, `tcp_probe`, `udp_probe`, `dns_query`, `mdns_query`, `traceroute` |
-| Capture and pcaps | `capture`, `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `pcap_read`, `decode` |
+| Capture and pcaps | `capture`, `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `pcap_read`, `decode`, `pcap_upload` |
 | WiFi | `wifi_list`, `wifi_set_mode`, `wifi_set_channel`, `wifi_scan`, `wifi_client_scan` |
 | Bluetooth LE | `bt_list`, `bt_set_power`, `ble_scan` |
 | Raw packets | `craft`, `send`, `send_recv` |
@@ -133,7 +149,7 @@ The raw tools take a packet as a JSON list of Scapy layers, outermost first, and
 [{"layer": "IP", "dst": "192.0.2.10"}, {"layer": "TCP", "dport": [22, 80, 443], "flags": "S"}]
 ```
 
-Inputs are bounded so a call cannot run away: for example at most 1,000 ports or packets, scans of a /20 or smaller, and 300 seconds of waiting. Pcap files never leave the captures directory.
+Inputs are bounded so a call cannot run away: for example at most 1,000 ports or packets, scans of a /20 or smaller, and 300 seconds of waiting. Pcap names cannot point outside the captures directory.
 
 ### WiFi and Bluetooth
 

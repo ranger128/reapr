@@ -28,7 +28,7 @@ async def test_tools_are_exposed():
         "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan", "wifi_client_scan",
         "ping_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
         "bt_list", "bt_set_power", "ble_scan",
-        "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "decode",
+        "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "pcap_upload", "decode",
         "craft", "send", "send_recv",
     }
 
@@ -568,3 +568,52 @@ async def test_bt_set_power_clears_a_soft_block(tmp_path, monkeypatch):
     assert not (tmp_path / "rfkill").exists()  # switching off leaves the block alone
     await call("bt_set_power", adapter="hci0", on=True)
     assert (tmp_path / "rfkill").read_bytes() == struct.pack("=IBBBB", 5, 0, 2, 0, 0)
+
+
+@pytest.fixture
+def receiver():
+    """A local HTTP server that records each request and answers 200, or 403 for path /deny/."""
+    import http.server, threading
+
+    got = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            got.append({"path": self.path, "auth": self.headers["Authorization"], "type": self.headers["Content-Type"], "body": body})
+            self.send_response(403 if self.path.startswith("/deny/") else 200)
+            self.end_headers()
+            self.wfile.write(b"nope")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}", got
+    srv.shutdown()
+
+
+async def test_pcap_upload(talk, captures, receiver, monkeypatch):
+    base, got = receiver
+    monkeypatch.delenv("REAPR_UPLOAD_URL", raising=False)
+    with pytest.raises(ToolError, match="REAPR_UPLOAD_URL"):
+        await call("pcap_upload", pcap=talk)
+    assert got == []
+
+    monkeypatch.setenv("REAPR_UPLOAD_URL", base + "/files/{filename}/upload?branchName=master")
+    monkeypatch.setenv("REAPR_UPLOAD_TOKEN", "secret")
+    out = await call("pcap_upload", pcap=talk)
+    data = (captures / talk).read_bytes()
+    assert out == {"pcap": talk, "destination": "127.0.0.1", "bytes": len(data), "status": 200}
+    assert got == [{"path": "/files/talk.pcap/upload?branchName=master", "auth": "Bearer secret", "type": "application/octet-stream", "body": data}]
+
+    for url, args, err in [
+        (base + "/deny/{filename}", {"pcap": talk}, "HTTP 403: nope"),
+        ("ftp://x/{filename}", {"pcap": talk}, "not supported"),
+        (base + "/{filename}", {"pcap": "missing.pcap"}, "no such pcap"),
+        (base + "/{filename}", {"pcap": "../x.pcap"}, "plain file name"),
+    ]:
+        monkeypatch.setenv("REAPR_UPLOAD_URL", url)
+        with pytest.raises(ToolError, match=err):
+            await call("pcap_upload", **args)
