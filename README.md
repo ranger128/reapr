@@ -287,7 +287,9 @@ It needs an adapter that supports monitor mode. Many built-in laptop cards do no
 
 Both scans can keep everything they heard with `save_as`, and both accept `pcap` in place of `iface` to analyse a saved capture again.
 
-No extra Docker flags are needed beyond the ones above. If NetworkManager runs on the host it may switch the adapter back to managed, so tell it to leave the adapter alone:
+`wifi_list` and `bt_list` show whether rfkill has `blocked` each radio. `wifi_set_mode` and `bt_set_power` clear a soft block when the container has `/dev/rfkill` (Compose passes it; for `docker run` add `--device /dev/rfkill`). A hard block is a physical switch, airplane-mode key or BIOS setting that only you can undo. If the host keeps re-blocking a radio, for example through airplane mode or NetworkManager's WiFi toggle, turn that off on the host.
+
+If NetworkManager runs on the host it may switch the adapter back to managed, so tell it to leave the adapter alone:
 
 ```sh
 nmcli device set wlan1 managed no

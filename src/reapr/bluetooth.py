@@ -16,6 +16,7 @@ from scapy.packet import Packet
 
 from .app import PcapName, mcp
 from .capture import load, pcap_path
+from .rfkill import blocked, unblock
 
 SYSFS = Path("/sys/class/bluetooth")
 AF_BLUETOOTH, BTPROTO_HCI = 31, 1  # by number, so the ioctls work even on a Python built without Bluetooth support
@@ -51,6 +52,7 @@ def adapter_row(adapter: str, info: bytes) -> dict[str, Any]:
         "address": addr[::-1].hex(":"),
         "powered": bool(flags & 1),
         "le_capable": bool(features[4] & 0x40),
+        "blocked": blocked(SYSFS / adapter),
     }
 
 
@@ -143,8 +145,9 @@ def note_device(rows: dict[str, dict[str, Any]], advert: dict[str, Any]) -> None
 def bt_list() -> dict[str, Any]:
     """List this machine's Bluetooth adapters.
 
-    Returns count and one row per adapter: adapter (e.g. hci0), address, powered and le_capable.
-    An adapter must be powered before ble_scan can use it; see bt_set_power.
+    Returns count and one row per adapter: adapter (e.g. hci0), address, powered, le_capable and
+    blocked (null, "soft" or "hard" when rfkill has turned the radio off).
+    An adapter must be powered before ble_scan can use it; bt_set_power switches it on and clears a soft block.
     """
     names = sorted(p.name for p in SYSFS.glob("hci*")) if SYSFS.is_dir() else []
     try:
@@ -156,9 +159,13 @@ def bt_list() -> dict[str, Any]:
 
 @mcp.tool
 def bt_set_power(adapter: Adapter, on: bool) -> dict[str, Any]:
-    """Switch a Bluetooth adapter on or off. Switching it off drops any connections the host has through it."""
+    """Switch a Bluetooth adapter on or off. Switching it on clears an rfkill soft block first.
+    Switching it off drops any connections the host has through it."""
+    number = dev_id(adapter)
+    if on:
+        unblock(SYSFS / adapter, adapter)
     try:
-        control(HCIDEVUP if on else HCIDEVDOWN, dev_id(adapter))
+        control(HCIDEVUP if on else HCIDEVDOWN, number)
     except OSError as e:
         if e.errno != errno.EALREADY:  # asking for the state it is already in is fine
             raise ValueError(f"cannot switch {adapter}: {e.strerror}") from None

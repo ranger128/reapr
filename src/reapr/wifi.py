@@ -12,6 +12,7 @@ from scapy.packet import Packet
 from .app import PcapName, mcp
 from .capture import load, pcap_path
 from .probes import vendor
+from .rfkill import blocked, unblock
 
 SYSFS = Path("/sys/class/net")
 RADIOTAP = "803"  # ARPHRD_IEEE80211_RADIOTAP: what a monitor-mode interface reports
@@ -186,12 +187,13 @@ def hear(iface: str | None, pcap: str | None, seconds: float, channels: list[int
 def wifi_list() -> dict[str, Any]:
     """List wireless interfaces with their current mode, channel and whether they can do monitor mode.
 
-    Returns a row per interface: name, phy, mac, mode (e.g. managed or monitor), channel and
-    monitor_capable. Pass a name to wifi_set_mode, wifi_set_channel and wifi_scan.
+    Returns a row per interface: name, phy, mac, mode (e.g. managed or monitor), channel, monitor_capable and
+    blocked (null, "soft" or "hard" when rfkill has turned the radio off). Pass a name to wifi_set_mode,
+    wifi_set_channel and wifi_scan. wifi_set_mode clears a soft block; a hard block is a physical switch or BIOS setting.
     """
     rows = parse_iw_dev(run("iw", "dev"))
     capable = {phy: supports_monitor(run("iw", "phy", phy, "info")) for phy in {r["phy"] for r in rows}}
-    return {"interfaces": [{**r, "monitor_capable": capable[r["phy"]]} for r in rows]}
+    return {"interfaces": [{**r, "monitor_capable": capable[r["phy"]], "blocked": blocked(SYSFS / r["name"] / "phy80211")} for r in rows]}
 
 
 @mcp.tool
@@ -200,8 +202,9 @@ def wifi_set_mode(iface: Wlan, mode: Literal["managed", "monitor"]) -> dict[str,
 
     Monitor mode is what wifi_scan needs. It disconnects the interface from its WiFi network
     until it is set back to managed, so do not use the adapter that carries your own connection.
+    Clears an rfkill soft block on the radio first.
     """
-    wireless(iface)
+    unblock(SYSFS / wireless(iface) / "phy80211", iface)
     run("ip", "link", "set", iface, "down")
     try:
         run("iw", "dev", iface, "set", "type", mode)

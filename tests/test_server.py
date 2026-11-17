@@ -4,7 +4,7 @@ from fastmcp.exceptions import ToolError
 
 import scapy.all as scapy
 
-from reapr import bluetooth, capture, discover, probes, server, wifi
+from reapr import bluetooth, capture, discover, probes, rfkill, server, wifi
 
 SYN = [{"layer": "Ether"}, {"layer": "IP", "dst": "192.0.2.1"}, {"layer": "TCP", "dport": 80, "flags": "S"}]
 
@@ -337,8 +337,8 @@ def iw(tmp_path, monkeypatch):
 
 async def test_wifi_list(iw):
     assert (await call("wifi_list"))["interfaces"] == [
-        {"name": "wlan1", "phy": "phy1", "mac": "02:00:00:00:01:00", "mode": "monitor", "channel": 6, "monitor_capable": True},
-        {"name": "wlan0", "phy": "phy0", "mac": "02:00:00:00:00:00", "mode": "managed", "channel": None, "monitor_capable": False},
+        {"name": "wlan1", "phy": "phy1", "mac": "02:00:00:00:01:00", "mode": "monitor", "channel": 6, "monitor_capable": True, "blocked": None},
+        {"name": "wlan0", "phy": "phy0", "mac": "02:00:00:00:00:00", "mode": "managed", "channel": None, "monitor_capable": False, "blocked": None},
     ]
 
 
@@ -346,6 +346,33 @@ async def test_wifi_set_mode_and_channel(iw):
     assert await call("wifi_set_mode", iface="wlan1", mode="monitor") == {"iface": "wlan1", "mode": "monitor"}
     assert await call("wifi_set_channel", iface="wlan1", channel=11) == {"iface": "wlan1", "channel": 11}
     assert iw == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up", "iw dev wlan1 set channel 11"]
+
+
+def switch(radio, index, soft, hard):
+    (radio / f"rfkill{index}").mkdir()
+    (radio / f"rfkill{index}" / "soft").write_text(f"{soft}\n")
+    (radio / f"rfkill{index}" / "hard").write_text(f"{hard}\n")
+
+
+async def test_wifi_set_mode_clears_a_soft_block(iw, tmp_path, monkeypatch):
+    switch(tmp_path / "wlan1" / "phy80211", 3, soft=1, hard=0)
+    rfkill_dev = tmp_path / "rfkill"
+    monkeypatch.setattr(rfkill, "DEVICE", rfkill_dev)
+    assert [r["blocked"] for r in (await call("wifi_list"))["interfaces"]] == ["soft", None]
+    await call("wifi_set_mode", iface="wlan1", mode="monitor")
+    assert rfkill_dev.read_bytes() == struct.pack("=IBBBB", 3, 0, 2, 0, 0)  # unblock switch 3, before the link goes down
+    assert iw[-3:] == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up"]
+
+
+async def test_wifi_set_mode_explains_blocks_it_cannot_clear(iw, tmp_path, monkeypatch):
+    switch(tmp_path / "wlan0" / "phy80211", 0, soft=1, hard=1)
+    switch(tmp_path / "wlan1" / "phy80211", 1, soft=1, hard=0)
+    monkeypatch.setattr(rfkill, "DEVICE", tmp_path / "missing" / "rfkill")
+    with pytest.raises(ToolError, match="hard-blocked"):
+        await call("wifi_set_mode", iface="wlan0", mode="monitor")
+    with pytest.raises(ToolError, match="/dev/rfkill"):
+        await call("wifi_set_mode", iface="wlan1", mode="monitor")
+    assert not any(cmd.startswith("ip ") for cmd in iw)  # nothing was changed
 
 
 @pytest.mark.parametrize("tool,args", [
@@ -523,9 +550,21 @@ async def test_bt_list_and_set_power(tmp_path, monkeypatch):
         return struct.pack("H8s6sIB8s", 0, b"hci0", bytes.fromhex("0605040302aa"), 1, 1, bytes([0, 0, 0, 0, 0x40, 0, 0, 0])) + bytes(60)
 
     monkeypatch.setattr(bluetooth, "control", fake_control)
-    assert await call("bt_list") == {"count": 1, "adapters": [{"adapter": "hci0", "address": "aa:02:03:04:05:06", "powered": True, "le_capable": True}]}
+    assert await call("bt_list") == {"count": 1, "adapters": [{"adapter": "hci0", "address": "aa:02:03:04:05:06", "powered": True, "le_capable": True, "blocked": None}]}
     assert await call("bt_set_power", adapter="hci0", on=True) == {"adapter": "hci0", "powered": True}
     assert calls[-1] == (bluetooth.HCIDEVUP, 0)
     for bad in ("hci9", "../hci0", "eth0"):
         with pytest.raises(ToolError):
             await call("bt_set_power", adapter=bad, on=False)
+
+
+async def test_bt_set_power_clears_a_soft_block(tmp_path, monkeypatch):
+    (tmp_path / "hci0").mkdir()
+    switch(tmp_path / "hci0", 5, soft=1, hard=0)
+    monkeypatch.setattr(bluetooth, "SYSFS", tmp_path)
+    monkeypatch.setattr(rfkill, "DEVICE", tmp_path / "rfkill")
+    monkeypatch.setattr(bluetooth, "control", lambda request, arg: None)
+    await call("bt_set_power", adapter="hci0", on=False)
+    assert not (tmp_path / "rfkill").exists()  # switching off leaves the block alone
+    await call("bt_set_power", adapter="hci0", on=True)
+    assert (tmp_path / "rfkill").read_bytes() == struct.pack("=IBBBB", 5, 0, 2, 0, 0)
