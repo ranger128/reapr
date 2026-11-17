@@ -142,6 +142,7 @@ Inputs are bounded so a call cannot run away: for example at most 1,000 ports or
 
 - **WiFi** is receive-only. Use `wifi_list` to find a `monitor_capable` adapter, `wifi_set_mode` to switch it to monitor mode (this drops its WiFi connection), then `wifi_scan` or `wifi_client_scan` with `channels`, e.g. `[1, 6, 11]`, to hop. If NetworkManager keeps resetting the adapter, run `nmcli device set wlan1 managed no`.
 - **Bluetooth**: `bt_list` and `bt_set_power` to find and power an adapter, then `ble_scan`. Pass `active: false` to listen without transmitting. The host's own Bluetooth service can interfere with a shared adapter.
+- **rfkill**: `wifi_list` and `bt_list` show whether each radio is `blocked` (`soft` or `hard`). `wifi_set_mode` and `bt_set_power` clear a soft block if the container has `/dev/rfkill` (Compose passes it; for `docker run` add `--device /dev/rfkill`). A hard block is a hardware switch or BIOS setting only you can undo, and stopping the host from re-blocking (airplane mode, NetworkManager) is up to you.
 
 ## Development
 
