@@ -187,13 +187,13 @@ def hear(iface: str | None, pcap: str | None, seconds: float, channels: list[int
 def wifi_list() -> dict[str, Any]:
     """List wireless interfaces with their current mode, channel and whether they can do monitor mode.
 
-    Returns a row per interface: name, phy, mac, mode (e.g. managed or monitor), channel, monitor_capable and
+    Returns count and a row per interface: name, phy, mac, mode (e.g. managed or monitor), channel, monitor_capable and
     blocked (null, "soft" or "hard" when rfkill has turned the radio off). Pass a name to wifi_set_mode,
     wifi_set_channel and wifi_scan. wifi_set_mode clears a soft block; a hard block is a physical switch or BIOS setting.
     """
     rows = parse_iw_dev(run("iw", "dev"))
     capable = {phy: supports_monitor(run("iw", "phy", phy, "info")) for phy in {r["phy"] for r in rows}}
-    return {"interfaces": [{**r, "monitor_capable": capable[r["phy"]], "blocked": blocked(SYSFS / r["name"] / "phy80211")} for r in rows]}
+    return {"count": len(rows), "interfaces": [{**r, "monitor_capable": capable[r["phy"]], "blocked": blocked(SYSFS / r["name"] / "phy80211")} for r in rows]}
 
 
 @mcp.tool

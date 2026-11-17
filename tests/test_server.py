@@ -153,6 +153,13 @@ async def test_iface_list():
     assert any(i["name"] == out["default"] for i in out["interfaces"])
 
 
+async def test_arp_scan_rows_are_in_address_order(monkeypatch):
+    reply = lambda ip, mac: (None, scapy.ARP(op=2, psrc=ip, hwsrc=mac))
+    monkeypatch.setattr(scapy, "arping", lambda *a, **k: ([reply("10.0.0.10", "02:00:00:00:00:0a"), reply("10.0.0.9", "02:00:00:00:00:09")], []))
+    out = await call("arp_scan", network="10.0.0.0/24")
+    assert out == {"count": 2, "hosts": [{"ip": "10.0.0.9", "mac": "02:00:00:00:00:09", "vendor": None}, {"ip": "10.0.0.10", "mac": "02:00:00:00:00:0a", "vendor": None}]}
+
+
 async def test_arp_scan_rejects_huge_networks():
     with pytest.raises(ToolError):
         await call("arp_scan", network="10.0.0.0/19")
@@ -456,7 +463,7 @@ async def test_dhcp_scan_lists_each_server_once(heard, monkeypatch):
     out = await call("dhcp_scan")
     assert asked[0][scapy.DHCP].options[0] == ("message-type", "discover") and asked[0][scapy.BOOTP].xid == 7
     assert [s["ip"] for s in out["servers"]] == ["10.0.0.1", "10.0.0.2"]
-    assert out["servers"][0] == {"ip": "10.0.0.1", "mac": "02:00:00:00:00:01", "offered_ip": "10.0.0.77", "netmask": "255.255.255.0", "router": "10.0.0.1", "dns": ["10.0.0.1", "1.1.1.1"], "domain": "lan", "lease_seconds": 3600}
+    assert out["servers"][0] == {"ip": "10.0.0.1", "mac": "02:00:00:00:00:01", "vendor": None, "offered_ip": "10.0.0.77", "netmask": "255.255.255.0", "router": "10.0.0.1", "dns": ["10.0.0.1", "1.1.1.1"], "domain": "lan", "lease_seconds": 3600}
 
 
 async def test_ssdp_scan(heard):
