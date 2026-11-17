@@ -10,6 +10,8 @@ services:
     environment:
       - TS_AUTHKEY
       - TS_HOSTNAME
+      - REAPR_UPLOAD_URL
+      - REAPR_UPLOAD_TOKEN
     devices:
       - /dev/net/tun
       # Lets wifi_set_mode and bt_set_power clear an rfkill soft block. Remove if the host has no /dev/rfkill (no WiFi or Bluetooth).
