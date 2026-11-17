@@ -1,10 +1,7 @@
 """Pcap analysis tools: list captures, summarise them, group flows, filter, decode and upload."""
 
-import os
-import urllib.error
-import urllib.request
 from typing import Annotated, Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import scapy.all as scapy
 from pydantic import Field
@@ -14,6 +11,7 @@ from .app import Count, PcapName, mcp
 from . import capture
 from .capture import Filter, load, matching, pcap_path, proto_of
 from .raw import describe
+from .upload import destination
 
 TOP = 10
 
@@ -138,40 +136,15 @@ def decode(
         raise ValueError("hex must be an even number of hex digits") from None
 
 
-def http_upload(url: str, name: str, data: bytes) -> int:
-    """POST the raw file with a bearer token: the shape most HTTP upload endpoints accept."""
-    req = urllib.request.Request(url.replace("{filename}", quote(name, safe="")), data=data, method="POST")
-    req.add_header("Content-Type", "application/octet-stream")
-    if token := os.environ.get("REAPR_UPLOAD_TOKEN"):
-        req.add_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            return resp.status
-    except urllib.error.HTTPError as e:
-        raise ValueError(f"upload rejected with HTTP {e.code}: {e.read(500).decode(errors='replace')}") from None
-    except urllib.error.URLError as e:
-        raise ValueError(f"upload failed: {e.reason}") from None
-
-
-# Destination adapters by URL scheme. Add one (e.g. "s3") without changing the tool.
-UPLOADERS = {"http": http_upload, "https": http_upload}
-
-
 @mcp.tool
 def pcap_upload(pcap: PcapName) -> dict[str, Any]:
     """Send a saved pcap to the destination configured on the server (an HTTP endpoint) for analysis elsewhere. Trim it with pcap_filter first if only part is needed.
 
     Returns pcap, destination (host only), bytes and status. Does nothing unless the server sets REAPR_UPLOAD_URL.
     """
-    url = os.environ.get("REAPR_UPLOAD_URL")
-    if not url:
-        raise ValueError("no upload destination is configured; the server owner must set REAPR_UPLOAD_URL")
-    parts = urlsplit(url)
-    upload = UPLOADERS.get(parts.scheme)
-    if upload is None:
-        raise ValueError(f"REAPR_UPLOAD_URL scheme {parts.scheme!r} is not supported; use one of {sorted(UPLOADERS)}")
+    url, upload = destination()
     path = pcap_path(pcap)
     if not path.is_file():
         raise ValueError(f"no such pcap: {pcap}; see pcap_list")
     data = path.read_bytes()
-    return {"pcap": pcap, "destination": parts.hostname, "bytes": len(data), "status": upload(url, pcap, data)}
+    return {"pcap": pcap, "destination": urlsplit(url).hostname, "bytes": len(data), "status": upload(url, pcap, data)}

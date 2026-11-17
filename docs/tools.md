@@ -20,6 +20,7 @@ A verb promises a result shape.
 | `capture`, `read`, `stats`, `flows`, `filter` | Record traffic, or look inside a saved pcap. | Packet rows or summaries. |
 | `decode` | What exactly is in this one packet? | Every layer and field. |
 | `upload` | Send a saved pcap to the configured destination. | Where it went, bytes sent and status. |
+| `start`, `stop` | Begin or end a background job (`capture_start`, `capture_stop`). | The job's row: `id`, `state` and progress counters. |
 
 Each scan says in its first sentence whether it transmits. `wifi_scan` and `wifi_client_scan` never do, and `ble_scan` does not with `active=false`.
 

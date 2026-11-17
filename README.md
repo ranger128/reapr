@@ -5,7 +5,7 @@
 
 **Scapy as a toolbox for AI agents, served over [MCP](https://modelcontextprotocol.io).**
 
-reapr exposes [Scapy](https://scapy.net) as 31 small tools for discovery, probing, capture, pcap analysis, WiFi, Bluetooth LE and raw packets. Each tool does one job and returns flat rows that feed the next tool, so agents can compose them into whatever they need.
+reapr exposes [Scapy](https://scapy.net) as 34 small tools for discovery, probing, capture, pcap analysis, WiFi, Bluetooth LE and raw packets. Each tool does one job and returns flat rows that feed the next tool, so agents can compose them into whatever they need.
 
 > [!WARNING]
 > reapr sends and captures real traffic. Use it only on networks you own or are authorized to test. The MCP server has **no authentication**, so keep it on loopback or behind your tailnet's access rules.
@@ -106,7 +106,7 @@ Use the same `docker` command and arguments in your client's `mcpServers` config
 | `REAPR_CAPTURES` | `/captures` in the image | Directory for saved pcaps. |
 | `TS_AUTHKEY` | unset | Tailscale auth key. Tailscale only starts when this is set. |
 | `TS_HOSTNAME` | `reapr` | Node name on the tailnet. |
-| `REAPR_UPLOAD_URL` | unset | Where `pcap_upload` POSTs a pcap, with `{filename}` standing for its name. Uploads are off while unset. |
+| `REAPR_UPLOAD_URL` | unset | Where `pcap_upload` and streaming captures POST, with `{filename}` standing for the file or chunk name. Uploads are off while unset. |
 | `REAPR_UPLOAD_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with each upload. |
 
 ### Uploading pcaps
@@ -123,6 +123,15 @@ Authorization: Bearer <REAPR_UPLOAD_TOKEN>   (only when set)
 
 Any 2xx answer counts as success; anything else is reported back with the start of the response body. The agent only names the pcap, so the URL and token never reach it. Query parameters in the URL are kept, so receivers that need extra options can take them there. Compose passes both variables from `.env`; for stdio, add `-e REAPR_UPLOAD_URL -e REAPR_UPLOAD_TOKEN` to `docker run`.
 
+### Background captures and streaming
+
+`capture_start` starts a capture and returns at once, so the agent can keep working (for example on a second interface) while it runs. `capture_list` shows progress and `capture_stop` ends it. Without `upload` it saves a pcap the pcap tools can read even mid-capture. With `upload: true` it POSTs a chunk every `chunk_seconds` to `REAPR_UPLOAD_URL`, named `<id>-<seq>.pcap` or `.json`:
+
+- `format: "pcap"` sends each chunk as a pcap file (`Content-Type: application/vnd.tcpdump.pcap`).
+- `format: "json"` sends `{"records": [...]}` (`application/json`), one record per packet with `capture`, `index`, `time` (epoch seconds), `src`, `dst`, `proto`, `sport`, `dport`, `length`, `summary` and `raw` (the packet bytes, base64).
+
+Each capture stops at `max_seconds` (default an hour) and a saved one at 1 GiB, at most four run at once, and they end when the container stops. Failed chunks are retried each round, and beyond eight waiting chunks the oldest is dropped (`capture_list` counts them).
+
 ### Tailscale
 
 To reach reapr from your other devices, set `TS_AUTHKEY` in `.env` (copy [`.env.example`](.env.example)) and run `docker compose up --build -d`. The server is then available at `http://reapr:8000/mcp` on your tailnet. It still listens only on loopback, so it is not exposed to the LAN, and the node's identity persists in the `tailscale` volume. For stdio, add `-e TS_AUTHKEY --device /dev/net/tun -v reapr-tailscale:/var/lib/tailscale` to `docker run`. If the host already runs Tailscale, reapr leaves it alone and does not start its own.
@@ -136,7 +145,7 @@ Tools are named `<noun>_<verb>`: `list` shows what this machine has, `scan` find
 | Interfaces | `iface_list` |
 | Discovery | `arp_scan`, `ping_scan`, `dhcp_scan`, `mdns_scan`, `ssdp_scan` |
 | Probes and queries | `ping`, `tcp_probe`, `udp_probe`, `dns_query`, `mdns_query`, `traceroute` |
-| Capture and pcaps | `capture`, `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `pcap_read`, `decode`, `pcap_upload` |
+| Capture and pcaps | `capture`, `capture_start`, `capture_list`, `capture_stop`, `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `pcap_read`, `decode`, `pcap_upload` |
 | WiFi | `wifi_list`, `wifi_set_mode`, `wifi_set_channel`, `wifi_scan`, `wifi_client_scan` |
 | Bluetooth LE | `bt_list`, `bt_set_power`, `ble_scan` |
 | Raw packets | `craft`, `send`, `send_recv` |
