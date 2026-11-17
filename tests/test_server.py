@@ -28,7 +28,7 @@ async def test_tools_are_exposed():
         "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan", "wifi_client_scan",
         "ping_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
         "bt_list", "bt_set_power", "ble_scan",
-        "capture", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "pcap_upload", "decode",
+        "capture", "capture_start", "capture_list", "capture_stop", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "pcap_upload", "decode",
         "craft", "send", "send_recv",
     }
 
@@ -151,6 +151,13 @@ async def test_send_count_is_bounded():
 async def test_iface_list():
     out = await call("iface_list")
     assert any(i["name"] == out["default"] for i in out["interfaces"])
+
+
+async def test_arp_scan_rows_are_in_address_order(monkeypatch):
+    reply = lambda ip, mac: (None, scapy.ARP(op=2, psrc=ip, hwsrc=mac))
+    monkeypatch.setattr(scapy, "arping", lambda *a, **k: ([reply("10.0.0.10", "02:00:00:00:00:0a"), reply("10.0.0.9", "02:00:00:00:00:09")], []))
+    out = await call("arp_scan", network="10.0.0.0/24")
+    assert out == {"count": 2, "hosts": [{"ip": "10.0.0.9", "mac": "02:00:00:00:00:09", "vendor": None}, {"ip": "10.0.0.10", "mac": "02:00:00:00:00:0a", "vendor": None}]}
 
 
 async def test_arp_scan_rejects_huge_networks():
@@ -456,7 +463,7 @@ async def test_dhcp_scan_lists_each_server_once(heard, monkeypatch):
     out = await call("dhcp_scan")
     assert asked[0][scapy.DHCP].options[0] == ("message-type", "discover") and asked[0][scapy.BOOTP].xid == 7
     assert [s["ip"] for s in out["servers"]] == ["10.0.0.1", "10.0.0.2"]
-    assert out["servers"][0] == {"ip": "10.0.0.1", "mac": "02:00:00:00:00:01", "offered_ip": "10.0.0.77", "netmask": "255.255.255.0", "router": "10.0.0.1", "dns": ["10.0.0.1", "1.1.1.1"], "domain": "lan", "lease_seconds": 3600}
+    assert out["servers"][0] == {"ip": "10.0.0.1", "mac": "02:00:00:00:00:01", "vendor": None, "offered_ip": "10.0.0.77", "netmask": "255.255.255.0", "router": "10.0.0.1", "dns": ["10.0.0.1", "1.1.1.1"], "domain": "lan", "lease_seconds": 3600}
 
 
 async def test_ssdp_scan(heard):
@@ -617,3 +624,93 @@ async def test_pcap_upload(talk, captures, receiver, monkeypatch):
         monkeypatch.setenv("REAPR_UPLOAD_URL", url)
         with pytest.raises(ToolError, match=err):
             await call("pcap_upload", **args)
+
+
+@pytest.fixture
+def sniffed(monkeypatch, talk, captures):
+    """Swap the live sniffer for one that delivers talk.pcap's packets on start, then idles until stopped."""
+    import threading
+
+    class Sniffer:
+        def __init__(self, prn, **kw):
+            self.prn, self.kw, self.running, self.exception = prn, kw, False, None
+            self.idle = threading.Event()
+            self.thread = threading.Thread(target=self.idle.wait, daemon=True)
+
+        def start(self):
+            self.running = True
+            self.thread.start()
+            for p in scapy.rdpcap(str(captures / talk)):
+                self.prn(p)
+
+        def stop(self):
+            self.running = False
+            self.idle.set()
+
+    monkeypatch.setattr(scapy, "AsyncSniffer", Sniffer)
+    yield
+    for j in capture.jobs.values():
+        j.finish("stopped")
+        j.worker.join(5)
+    capture.jobs.clear()
+
+
+async def test_background_capture_saves_a_pcap(sniffed):
+    started = await call("capture_start", iface="lo", filter="ip", save_as="bg.pcap")
+    assert (started["state"], started["packets"], started["saved"], started["filter"]) == ("running", 5, "bg.pcap", "ip")
+    assert (await call("pcap_read", pcap="bg.pcap"))["total"] == 5  # readable while still running
+    assert [r["id"] for r in (await call("capture_list"))["captures"]] == [started["id"]]
+    done = await call("capture_stop", id=started["id"])
+    assert (done["state"], done["reason"], done["packets"], done["error"]) == ("stopped", "stopped", 5, None)
+    assert (await call("pcap_stats", pcap="bg.pcap"))["packets"] == 5
+
+
+async def test_background_capture_streams_json_chunks(sniffed, receiver, monkeypatch):
+    import base64, json
+
+    base, got = receiver
+    monkeypatch.setenv("REAPR_UPLOAD_URL", base + "/in/{filename}")
+    started = await call("capture_start", iface="lo", upload=True, format="json")
+    done = await call("capture_stop", id=started["id"])
+    assert (done["saved"], done["chunks_sent"], done["chunks_pending"], done["error"]) == (None, 1, 0, None)
+    assert [g["path"] for g in got] == [f"/in/{started['id']}-00001.json"] and got[0]["type"] == "application/json"
+    records = json.loads(got[0]["body"])["records"]
+    assert [r["index"] for r in records] == [0, 1, 2, 3, 4] and records[2]["dport"] == 80 and records[0]["capture"] == started["id"]
+    assert scapy.Ether(base64.b64decode(records[2]["raw"]))[scapy.TCP].dport == 80
+
+
+async def test_background_capture_keeps_and_drops_chunks_while_the_receiver_is_down(sniffed, receiver, monkeypatch):
+    base, got = receiver
+    monkeypatch.setenv("REAPR_UPLOAD_URL", base + "/deny/{filename}")
+    monkeypatch.setattr(capture, "MAX_CHUNK_BYTES", 1)  # one packet per chunk
+    monkeypatch.setattr(capture, "MAX_PENDING", 2)
+    started = await call("capture_start", iface="lo", upload=True)
+    done = await call("capture_stop", id=started["id"])
+    assert (done["chunks_sent"], done["chunks_pending"], done["chunks_dropped"]) == (0, 2, 3)
+    assert "HTTP 403" in done["error"]
+    assert got and all(g["path"].endswith(".pcap") and g["body"].startswith(b"\xd4\xc3\xb2\xa1") for g in got)
+
+
+async def test_background_capture_stops_itself(sniffed):
+    started = await call("capture_start", iface="lo", max_seconds=0.2)
+    capture.jobs[started["id"]].worker.join(5)
+    assert (await call("capture_list"))["captures"][0]["reason"] == "max_seconds"
+
+
+async def test_background_capture_limits(sniffed, monkeypatch):
+    monkeypatch.delenv("REAPR_UPLOAD_URL", raising=False)
+    for args, err in [({"iface": "nope0"}, "iface_list"), ({"iface": "lo", "upload": True}, "REAPR_UPLOAD_URL"), ({"iface": "lo", "save_as": "../x"}, "plain file name")]:
+        with pytest.raises(ToolError, match=err):
+            await call("capture_start", **args)
+    with pytest.raises(ToolError, match="capture_list"):
+        await call("capture_stop", id="nope")
+    for _ in range(capture.MAX_RUNNING):
+        await call("capture_start", iface="lo")
+    with pytest.raises(ToolError, match="already running"):
+        await call("capture_start", iface="lo")
+
+
+async def test_background_capture_reports_a_start_failure():
+    with pytest.raises(ToolError, match="failed to start"):
+        await call("capture_start", iface="lo", filter="not a ( filter")
+    capture.jobs.clear()

@@ -95,12 +95,13 @@ def iface_list() -> dict[str, Any]:
 def arp_scan(network: Annotated[str, Field(description="IPv4 address or CIDR on a directly connected subnet, e.g. 192.168.1.0/24 (/20 or smaller)")], timeout: Timeout = 2, iface: Iface = None) -> dict[str, Any]:
     """Find live hosts on the local subnet with ARP. Works only for subnets this machine is directly attached to.
 
-    Returns count and one host row per host that answered: ip, mac and vendor (from the MAC prefix, null when unknown).
+    Returns count and one host row per host that answered, in address order: ip, mac and vendor (from the MAC prefix, null when unknown).
     """
     if ipaddress.ip_network(network, strict=False).num_addresses > 4096:
         raise ValueError("network too large; scan a /20 or smaller")
     ans, _ = scapy.arping(network, timeout=timeout, verbose=False, **on(iface))
-    hosts = [{"ip": r.psrc, "mac": r.hwsrc, "vendor": vendor(r.hwsrc)} for _, r in ans]
+    # Not deduplicated: two macs answering for one ip is worth seeing.
+    hosts = sorted(({"ip": r.psrc, "mac": r.hwsrc, "vendor": vendor(r.hwsrc)} for _, r in ans), key=lambda h: ipaddress.ip_address(h["ip"]))
     return {"count": len(hosts), "hosts": hosts}
 
 

@@ -19,7 +19,7 @@ mcp = FastMCP(
         "For nearby Bluetooth devices use bt_list, then ble_scan. "
         "Each takes a few plain parameters and returns flat rows whose values (ip, port, "
         "pcap name) feed straight into the next tool. Tool calls run in parallel, so to see the "
-        "traffic a tool causes, call capture alongside it. Use the advanced tools (craft, send, "
+        "traffic a tool causes, call capture alongside it. For a long capture that keeps running while you work, use capture_start, capture_list and capture_stop. Use the advanced tools (craft, send, "
         "send_recv) only when no simple tool can express the packet you need."
     ),
 )

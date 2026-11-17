@@ -9,7 +9,7 @@ from pydantic import Field
 from scapy.packet import Packet
 
 from .app import MAX_PACKETS, Iface, Timeout, mcp, on
-from .probes import _text, dns_answers, rtt_ms
+from .probes import _text, dns_answers, rtt_ms, vendor
 
 MDNS, SSDP = "224.0.0.251", "239.255.255.250"
 BROWSE = "_services._dns-sd._udp.local"
@@ -37,6 +37,7 @@ def dhcp_row(offer: Packet) -> dict[str, Any]:
     return {
         "ip": one("server_id") or offer[scapy.IP].src,
         "mac": offer.src,
+        "vendor": vendor(offer.src),
         "offered_ip": offer[scapy.BOOTP].yiaddr,
         "netmask": one("subnet_mask"),
         "router": one("router"),
@@ -97,7 +98,7 @@ def ssdp_row(reply: Packet) -> dict[str, Any] | None:
 def ping_scan(network: Annotated[str, Field(description="IPv4 address or CIDR, e.g. 10.0.5.0/24 (/20 or smaller)")], timeout: Timeout = 2) -> dict[str, Any]:
     """Find live hosts in a network by sending each address an ICMP echo request. Use it for subnets behind a router, where arp_scan cannot reach.
 
-    Returns count and one host row per host that answered: ip, rtt_ms and ttl.
+    Returns count and one host row per host that answered, in address order: ip, rtt_ms and ttl.
     Hosts that block ICMP stay hidden; on the local subnet arp_scan finds those too.
     """
     net = ipaddress.ip_network(network, strict=False)
@@ -113,7 +114,7 @@ def ping_scan(network: Annotated[str, Field(description="IPv4 address or CIDR, e
 def dhcp_scan(timeout: Timeout = 5, iface: Iface = None) -> dict[str, Any]:
     """Find the DHCP servers on the local network and see what they hand out. Sends one DISCOVER and never accepts the offer, so no address is taken.
 
-    Returns count and one row per server: ip, mac, offered_ip, netmask, router, dns, domain and lease_seconds.
+    Returns count and one row per server: ip, mac, vendor, offered_ip, netmask, router, dns, domain and lease_seconds.
     More than one row means more than one DHCP server is answering on this network.
     """
     mac, xid = scapy.get_if_hwaddr(iface or scapy.conf.iface), random.getrandbits(32)
