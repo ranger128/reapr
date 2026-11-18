@@ -1,6 +1,14 @@
 #!/bin/sh
-# Joins the tailnet when TS_AUTHKEY is set, then runs reapr.
+# Joins the tailnet when TS_AUTHKEY is set and the ZeroTier network when ZT_NETWORK_ID is set, then runs reapr.
 set -e
+
+# The HTTP server stays on loopback, and each overlay forwards its port to it.
+http= port=8000 prev=
+for arg in "$@"; do
+  case "$arg" in --http) http=1 ;; --port=*) port=${arg#--port=} ;; esac
+  if [ "$prev" = --port ]; then port=$arg; fi
+  prev=$arg
+done
 
 if [ -n "$TS_AUTHKEY" ]; then
   # Everything here logs to stderr: in stdio mode stdout carries the MCP protocol.
@@ -14,18 +22,37 @@ if [ -n "$TS_AUTHKEY" ]; then
       until [ -S /var/run/tailscale/tailscaled.sock ]; do sleep 0.2; done
       tailscale up --timeout=60s --authkey="$TS_AUTHKEY" --hostname="${TS_HOSTNAME:-reapr}"
 
-      # The HTTP server stays on loopback, and Tailscale forwards its port from the tailnet.
-      http= port=8000 prev=
-      for arg in "$@"; do
-        case "$arg" in --http) http=1 ;; --port=*) port=${arg#--port=} ;; esac
-        if [ "$prev" = --port ]; then port=$arg; fi
-        prev=$arg
-      done
       tailscale serve reset
       if [ -n "$http" ]; then
         tailscale serve --bg --tcp "$port" "tcp://127.0.0.1:$port"
         echo "reapr: on the tailnet at http://$(tailscale ip -4):$port/mcp"
       fi
+    fi
+  } >&2
+fi
+
+if [ -n "$ZT_NETWORK_ID" ]; then
+  {
+    if ls /sys/class/net | grep -q '^zt'; then
+      echo "reapr: a zt interface already exists, so this host is already running ZeroTier. Not starting a second one."
+    elif [ ! -c /dev/net/tun ]; then
+      echo "reapr: ZeroTier needs /dev/net/tun (add --device /dev/net/tun). Not joining $ZT_NETWORK_ID."
+    else
+      zerotier-one -d
+      until node=$(zerotier-cli info 2>/dev/null | awk '$2 == "info" {print $3}') && [ -n "$node" ]; do sleep 0.2; done
+      zerotier-cli join "$ZT_NETWORK_ID" >/dev/null
+      echo "reapr: ZeroTier node $node joining network $ZT_NETWORK_ID. Unless the network is public, authorize $node in ZeroTier Central."
+
+      # In the background so reapr starts at once; the address only arrives after authorization.
+      (
+        until ip4=$(zerotier-cli get "$ZT_NETWORK_ID" ip4 2>/dev/null | grep -Eom1 '^[0-9]+(\.[0-9]+){3}') ; do sleep 2; done
+        if [ -n "$http" ]; then
+          socat "TCP-LISTEN:$port,bind=$ip4,fork,reuseaddr" "TCP:127.0.0.1:$port" &
+          echo "reapr: on ZeroTier at http://$ip4:$port/mcp"
+        else
+          echo "reapr: on ZeroTier as $ip4"
+        fi
+      ) &
     fi
   } >&2
 fi
