@@ -45,7 +45,13 @@ if [ -n "$ZT_NETWORK_ID" ]; then
 
       # In the background so reapr starts at once; the address only arrives after authorization.
       (
-        until ip4=$(zerotier-cli get "$ZT_NETWORK_ID" ip4 2>/dev/null | grep -Eom1 '^[0-9]+(\.[0-9]+){3}') ; do sleep 2; done
+        # Log each change, so the logs show whether the node is stuck offline (no route to ZeroTier) or waiting for approval.
+        last=
+        until ip4=$(zerotier-cli get "$ZT_NETWORK_ID" ip4 2>/dev/null | grep -Eom1 '^[0-9]+(\.[0-9]+){3}') ; do
+          now="node $(zerotier-cli info 2>/dev/null | awk '{print $5}'), network $(zerotier-cli get "$ZT_NETWORK_ID" status 2>/dev/null)"
+          if [ "$now" != "$last" ]; then echo "reapr: ZeroTier $now"; last=$now; fi
+          sleep 2
+        done
         if [ -n "$http" ]; then
           socat "TCP-LISTEN:$port,bind=$ip4,fork,reuseaddr" "TCP:127.0.0.1:$port" &
           echo "reapr: on ZeroTier at http://$ip4:$port/mcp"
