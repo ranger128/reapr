@@ -2,7 +2,7 @@
 
 import argparse
 
-from . import bluetooth, capture, discover, pcap, probes, raw, wifi  # noqa: F401  (importing registers the tools)
+from . import bluetooth, capture, discover, interfaces, pcap, probes, raw, wifi  # noqa: F401  (importing registers the tools)
 from .app import mcp
 
 

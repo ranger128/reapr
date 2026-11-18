@@ -7,7 +7,7 @@ import scapy.all as scapy
 from pydantic import Field
 from scapy.packet import NoPayload, Packet
 
-from .app import MAX_PACKETS, Count, Detail, Iface, Timeout, mcp, on
+from .app import Count, Detail, Fail, Iface, MAX_PACKETS, mcp, on, Timeout
 
 Layers = Annotated[
     list[dict[str, Any]],
@@ -76,15 +76,15 @@ def build(layers: list[dict[str, Any]]) -> Packet:
         name = fields.pop("layer", None)
         cls = getattr(scapy, name, None) if isinstance(name, str) else None
         if not (isinstance(cls, type) and issubclass(cls, Packet)):
-            raise ValueError(f"unknown Scapy layer: {name!r}")
+            raise Fail(f"unknown Scapy layer: {name!r}", "use a Scapy class name such as Ether, IP, TCP or DNS")
         try:
             layer = cls(**{k: _decode(v) for k, v in fields.items()})
         except AttributeError as e:
-            raise ValueError(f"{name} has no field {e}; its fields are {', '.join(f.name for f in cls.fields_desc)}") from None
+            raise Fail(f"{name} has no field {e}", f"use one of its fields: {', '.join(f.name for f in cls.fields_desc)}") from None
         pkt = layer if pkt is None else pkt / layer
     # Lists and CIDR targets expand into many packets; keep one call bounded.
     if len(list(islice(pkt, MAX_PACKETS + 1))) > MAX_PACKETS:
-        raise ValueError(f"packet spec expands to more than {MAX_PACKETS} packets")
+        raise Fail(f"the packet expands to more than {MAX_PACKETS} packets", "use fewer values in list fields such as dport")
     return pkt
 
 

@@ -1,17 +1,19 @@
 """Pcap analysis tools: list captures, summarise them, group flows, filter, decode and upload."""
 
+from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 import scapy.all as scapy
 from pydantic import Field
+from scapy.error import Scapy_Exception
 from scapy.packet import Packet
 
-from .app import Count, PcapName, mcp
+from .app import Count, Fail, mcp, PcapName
 from . import capture
 from .capture import Filter, load, matching, pcap_path, proto_of
 from .raw import describe
-from .upload import destination
+from .upload import LINK_KINDS, destination
 
 TOP = 10
 
@@ -121,30 +123,41 @@ def decode(
     Returns summary, time, hex and layers, in the same form the craft tool uses.
     """
     if (pcap is None) == (hex is None):
-        raise ValueError("give either pcap (with index) or hex")
+        raise Fail("decode needs one packet source", "give either pcap (with index) or hex, not both")
     if pcap is not None:
         pkts = load(pcap)
         if index >= len(pkts):
-            raise ValueError(f"{pcap} has {len(pkts)} packets; index must be below that")
+            raise Fail(f"{pcap} has {len(pkts)} packets, so there is no index {index}", f"use an index below {len(pkts)}, as pcap_read shows")
         return describe(pkts[index])
     cls = getattr(scapy, first_layer, None)
     if not (isinstance(cls, type) and issubclass(cls, Packet)):
-        raise ValueError(f"unknown Scapy layer: {first_layer!r}")
+        raise Fail(f"unknown Scapy layer: {first_layer!r}", "use a Scapy class name such as Ether, IP, RadioTap or HCI_Hdr")
     try:
         return describe(cls(bytes.fromhex(hex.removeprefix("hex:"))))
     except ValueError:
-        raise ValueError("hex must be an even number of hex digits") from None
+        raise Fail("hex is not valid hex bytes", "pass an even number of hex digits, e.g. 4500003c") from None
+
+
+def kind_of_pcap(path: Path) -> str:
+    """network, wifi or bluetooth, from the pcap's link type."""
+    try:
+        with scapy.PcapReader(str(path)) as reader:
+            return LINK_KINDS.get(reader.linktype, "network")
+    except Scapy_Exception as e:
+        raise Fail(f"{path.name} is not a pcap: {e}", "upload a file that capture or another pcap tool saved") from None
 
 
 @mcp.tool
 def pcap_upload(pcap: PcapName) -> dict[str, Any]:
-    """Send a saved pcap to the destination configured on the server (an HTTP endpoint) for analysis elsewhere. Trim it with pcap_filter first if only part is needed.
+    """Send a saved pcap to the destination the server configured for its kind of data (an HTTP endpoint) for analysis elsewhere. Trim it with pcap_filter first if only part is needed.
 
-    Returns pcap, destination (host only), bytes and status. Does nothing unless the server sets REAPR_UPLOAD_URL.
+    The kind (network, wifi or bluetooth) comes from the pcap's link type, so each kind can land in its own place.
+    Returns pcap, kind, destination (host only), bytes and status. Does nothing unless the server sets an upload URL.
     """
-    url, upload = destination()
     path = pcap_path(pcap)
     if not path.is_file():
-        raise ValueError(f"no such pcap: {pcap}; see pcap_list")
+        raise Fail(f"no pcap named {pcap!r}", "pick a name from pcap_list")
+    kind = kind_of_pcap(path)
+    url, upload = destination(kind)
     data = path.read_bytes()
-    return {"pcap": pcap, "destination": urlsplit(url).hostname, "bytes": len(data), "status": upload(url, pcap, data)}
+    return {"pcap": pcap, "kind": kind, "destination": urlsplit(url).hostname, "bytes": len(data), "status": upload(url, pcap, data)}

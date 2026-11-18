@@ -8,7 +8,7 @@ import scapy.all as scapy
 from pydantic import Field
 from scapy.packet import Packet
 
-from .app import MAX_PACKETS, Iface, Timeout, mcp, on
+from .app import Fail, Iface, MAX_PACKETS, mcp, on, Timeout
 from .probes import _text, dns_answers, rtt_ms, vendor
 
 MDNS, SSDP = "224.0.0.251", "239.255.255.250"
@@ -103,7 +103,7 @@ def ping_scan(network: Annotated[str, Field(description="IPv4 address or CIDR, e
     """
     net = ipaddress.ip_network(network, strict=False)
     if net.num_addresses > 4096:
-        raise ValueError("network too large; scan a /20 or smaller")
+        raise Fail("network too large", "scan a /20 or smaller, one part at a time")
     targets = [str(h) for h in net.hosts()] or [str(net.network_address)]
     ans, _ = scapy.sr(scapy.IP(dst=targets) / scapy.ICMP(id=random.randrange(1, 65536)), timeout=timeout, verbose=False)
     hosts = [{"ip": r.src, "rtt_ms": rtt_ms(s, r), "ttl": r.ttl} for s, r in ans if r[scapy.ICMP].type == 0]
@@ -161,7 +161,7 @@ def ssdp_scan(target: Annotated[str, Field(description="Search target, e.g. ssdp
     and location (the URL of its description document).
     """
     if "\r" in target or "\n" in target:
-        raise ValueError("target must be a single line")
+        raise Fail("target must be a single line", "remove the line breaks from target")
     sport = random.randrange(1024, 65536)
     search = f'M-SEARCH * HTTP/1.1\r\nHOST: {SSDP}:1900\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: {target}\r\n\r\n'
     probe = scapy.IP(dst=scoped(SSDP, iface), ttl=2) / scapy.UDP(sport=sport, dport=1900) / scapy.Raw(search.encode())
