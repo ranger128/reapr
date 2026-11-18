@@ -8,16 +8,15 @@ from typing import Annotated, Any, Literal
 import scapy.all as scapy
 from pydantic import Field
 from scapy.packet import Packet
-from scapy.utils import ltoa
 
-from .app import Host, Iface, Ports, Timeout, mcp, on
+from .app import Fail, Host, Iface, mcp, on, Ports, Timeout
 
 
 def resolve(host: str) -> str:
     try:
         return socket.gethostbyname(host)
     except OSError:
-        raise ValueError(f"cannot resolve host: {host}") from None
+        raise Fail(f"cannot resolve host {host!r}", "check the spelling, or pass an IPv4 address") from None
 
 
 def rtt_ms(sent: Packet, reply: Packet) -> float:
@@ -73,32 +72,13 @@ def dns_answers(reply: Packet) -> list[dict[str, Any]]:
 
 
 @mcp.tool
-def iface_list() -> dict[str, Any]:
-    """List this machine's network interfaces and IPv4 routes. Call this first to learn the local addresses and subnets.
-
-    Returns `default` (the interface used when a tool's `iface` is unset), `interfaces` with name, mac, ipv4 and ipv6, and `routes`.
-    """
-    return {
-        "default": str(scapy.conf.iface),
-        "interfaces": [
-            {"name": i.name, "mac": i.mac, "ipv4": i.ips[4], "ipv6": i.ips[6]}
-            for i in scapy.conf.ifaces.values()
-        ],
-        "routes": [
-            {"network": ltoa(net), "netmask": ltoa(mask), "gateway": gw, "iface": iface, "source": src, "metric": metric}
-            for net, mask, gw, iface, src, metric in scapy.conf.route.routes
-        ],
-    }
-
-
-@mcp.tool
 def arp_scan(network: Annotated[str, Field(description="IPv4 address or CIDR on a directly connected subnet, e.g. 192.168.1.0/24 (/20 or smaller)")], timeout: Timeout = 2, iface: Iface = None) -> dict[str, Any]:
     """Find live hosts on the local subnet with ARP. Works only for subnets this machine is directly attached to.
 
     Returns count and one host row per host that answered, in address order: ip, mac and vendor (from the MAC prefix, null when unknown).
     """
     if ipaddress.ip_network(network, strict=False).num_addresses > 4096:
-        raise ValueError("network too large; scan a /20 or smaller")
+        raise Fail("network too large", "scan a /20 or smaller, one part at a time")
     ans, _ = scapy.arping(network, timeout=timeout, verbose=False, **on(iface))
     # Not deduplicated: two macs answering for one ip is worth seeing.
     hosts = sorted(({"ip": r.psrc, "mac": r.hwsrc, "vendor": vendor(r.hwsrc)} for _, r in ans), key=lambda h: ipaddress.ip_address(h["ip"]))

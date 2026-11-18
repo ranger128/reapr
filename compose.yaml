@@ -11,10 +11,13 @@ services:
       - TS_AUTHKEY
       - TS_HOSTNAME
       - REAPR_UPLOAD_URL
+      - REAPR_UPLOAD_URL_NETWORK
+      - REAPR_UPLOAD_URL_WIFI
+      - REAPR_UPLOAD_URL_BLUETOOTH
       - REAPR_UPLOAD_TOKEN
     devices:
       - /dev/net/tun
-      # Lets wifi_set_mode and bt_set_power clear an rfkill soft block. Remove if the host has no /dev/rfkill (no WiFi or Bluetooth).
+      # Lets iface_set clear an rfkill soft block. Remove if the host has no /dev/rfkill (no WiFi or Bluetooth).
       - /dev/rfkill
     volumes:
       - ./captures:/captures

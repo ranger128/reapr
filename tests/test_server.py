@@ -24,10 +24,9 @@ async def test_tools_are_exposed():
     async with Client(server.mcp) as client:
         names = {t.name for t in await client.list_tools()}
     assert names == {
-        "iface_list", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
-        "wifi_list", "wifi_set_mode", "wifi_set_channel", "wifi_scan", "wifi_client_scan",
+        "iface_list", "iface_set", "arp_scan", "ping", "tcp_probe", "udp_probe", "dns_query", "traceroute",
+        "wifi_scan", "wifi_client_scan", "ble_scan",
         "ping_scan", "dhcp_scan", "mdns_scan", "mdns_query", "ssdp_scan",
-        "bt_list", "bt_set_power", "ble_scan",
         "capture", "capture_start", "capture_list", "capture_stop", "pcap_list", "pcap_read", "pcap_stats", "pcap_flows", "pcap_filter", "pcap_upload", "decode",
         "craft", "send", "send_recv",
     }
@@ -66,7 +65,7 @@ async def test_nested_fields_round_trip_through_decode_and_craft():
 
 
 async def test_craft_names_the_fields_of_a_layer():
-    with pytest.raises(ToolError, match="its fields are .*ttl"):
+    with pytest.raises(ToolError, match="its fields: .*ttl"):
         await call("craft", layers=[{"layer": "IP", "bogus": 1}])
 
 
@@ -151,6 +150,18 @@ async def test_send_count_is_bounded():
 async def test_iface_list():
     out = await call("iface_list")
     assert any(i["name"] == out["default"] for i in out["interfaces"])
+    assert out["count"] == len(out["interfaces"]) and len({tuple(i) for i in out["interfaces"]}) == 1  # every row has the same fields
+
+
+async def test_every_error_names_a_fix(monkeypatch):
+    import pathlib, re
+
+    src = pathlib.Path(server.__file__).parent
+    assert not [p.name for p in src.glob("*.py") if re.search(r"raise (ValueError|ToolError|RuntimeError)\(", p.read_text())]
+    monkeypatch.setattr(probes, "resolve", lambda host: 1 / 0)
+    for tool, args in [("capture_stop", {"id": "nope"}), ("ping", {"host": "192.0.2.1", "count": "many"}), ("ping", {"host": "x"})]:
+        with pytest.raises(ToolError, match=r"\. Fix: "):
+            await call(tool, **args)
 
 
 async def test_arp_scan_rows_are_in_address_order(monkeypatch):
@@ -239,10 +250,9 @@ def test_channel_of(freq, channel):
 
 
 async def test_wifi_scan_lists_strongest_first_and_never_sends(tmp_path, monkeypatch):
-    (tmp_path / "wlan0mon").mkdir()
-    (tmp_path / "wlan0mon" / "type").write_text("803\n")
-    (tmp_path / "wlan0").mkdir()
-    (tmp_path / "wlan0" / "type").write_text("1\n")
+    for name, link in (("wlan0mon", "803"), ("wlan0", "1")):
+        (tmp_path / name / "phy80211").mkdir(parents=True)
+        (tmp_path / name / "type").write_text(link + "\n")
     monkeypatch.setattr(wifi, "SYSFS", tmp_path)
     frames = [
         beacon("far", "02:00:00:00:00:02", -80, DS6),
@@ -324,10 +334,10 @@ PHY = "Wiphy phy{n}\n\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n
 
 @pytest.fixture
 def iw(tmp_path, monkeypatch):
-    """Fake sysfs with wlan0, wlan1 and wired eth0, and record the iw/ip commands instead of running them."""
-    for name, is_wifi in (("wlan0", True), ("wlan1", True), ("eth0", False)):
-        (tmp_path / name / "phy80211").mkdir(parents=True) if is_wifi else (tmp_path / name).mkdir()
-    monkeypatch.setattr(wifi, "SYSFS", tmp_path)
+    """Fake sysfs with wlan0, wlan1 and wired enp9s0, and record the iw/ip commands instead of running them."""
+    for name, is_wifi in (("wlan0", True), ("wlan1", True), ("enp9s0", False)):
+        (tmp_path / "net" / name / "phy80211").mkdir(parents=True) if is_wifi else (tmp_path / "net" / name).mkdir(parents=True)
+    monkeypatch.setattr(wifi, "SYSFS", tmp_path / "net")
     ran = []
 
     def fake_run(*args):
@@ -342,17 +352,48 @@ def iw(tmp_path, monkeypatch):
     return ran
 
 
-async def test_wifi_list(iw):
-    assert (await call("wifi_list"))["interfaces"] == [
-        {"name": "wlan1", "phy": "phy1", "mac": "02:00:00:00:01:00", "mode": "monitor", "channel": 6, "monitor_capable": True, "blocked": None},
-        {"name": "wlan0", "phy": "phy0", "mac": "02:00:00:00:00:00", "mode": "managed", "channel": None, "monitor_capable": False, "blocked": None},
-    ]
+@pytest.fixture
+def bt_sysfs(tmp_path, monkeypatch):
+    """A fake hci0 that answers the kernel's device-info ioctl, and records power changes."""
+    (tmp_path / "bt" / "hci0").mkdir(parents=True)
+    monkeypatch.setattr(bluetooth, "SYSFS", tmp_path / "bt")
+    calls = []
+
+    def fake_control(request, arg):
+        calls.append((request, arg if isinstance(arg, int) else None))
+        if request == bluetooth.HCIDEVUP:
+            raise OSError(errno.EALREADY, "Operation already in progress")
+        return struct.pack("H8s6sIB8s", 0, b"hci0", bytes.fromhex("0605040302aa"), 1, 1, bytes([0, 0, 0, 0, 0x40, 0, 0, 0])) + bytes(60)
+
+    monkeypatch.setattr(bluetooth, "control", fake_control)
+    return calls
 
 
-async def test_wifi_set_mode_and_channel(iw):
-    assert await call("wifi_set_mode", iface="wlan1", mode="monitor") == {"iface": "wlan1", "mode": "monitor"}
-    assert await call("wifi_set_channel", iface="wlan1", channel=11) == {"iface": "wlan1", "channel": 11}
-    assert iw == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up", "iw dev wlan1 set channel 11"]
+async def test_iface_list_shows_every_kind_alike(iw, bt_sysfs, tmp_path):
+    (tmp_path / "net" / "enp9s0" / "flags").write_text("0x1003\n")
+    (tmp_path / "net" / "enp9s0" / "address").write_text("02:00:00:00:0e:00\n")
+    rows = {r["name"]: r for r in (await call("iface_list"))["interfaces"]}
+    blank = {"ipv4": [], "ipv6": [], "mode": None, "channel": None, "monitor_capable": None, "le_capable": None, "blocked": None}
+    assert rows == {
+        "enp9s0": {"name": "enp9s0", "kind": "network", "mac": "02:00:00:00:0e:00", "up": True, **blank},
+        "wlan0": {"name": "wlan0", "kind": "wifi", "mac": None, "up": None, **blank, "mode": "managed", "channel": None, "monitor_capable": False},
+        "wlan1": {"name": "wlan1", "kind": "wifi", "mac": None, "up": None, **blank, "mode": "monitor", "channel": 6, "monitor_capable": True},
+        "hci0": {"name": "hci0", "kind": "bluetooth", "mac": "aa:02:03:04:05:06", "up": True, **blank, "le_capable": True},
+    }
+
+
+async def test_iface_set_mode_and_channel(iw, bt_sysfs):
+    out = await call("iface_set", iface="wlan1", mode="monitor", channel=11)
+    assert (out["name"], out["kind"]) == ("wlan1", "wifi")
+    assert [c for c in iw if "wlan1" in c] == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up", "iw dev wlan1 set channel 11"]
+
+
+async def test_iface_set_up_works_for_every_kind(iw, bt_sysfs):
+    await call("iface_set", iface="enp9s0", up=False)
+    await call("iface_set", iface="wlan0", up=True)
+    assert [c for c in iw if c.startswith("ip ")] == ["ip link set enp9s0 down", "ip link set wlan0 up"]
+    assert (await call("iface_set", iface="hci0", up=True))["up"] is True
+    assert (bluetooth.HCIDEVUP, 0) in bt_sysfs
 
 
 def switch(radio, index, soft, hard):
@@ -361,47 +402,59 @@ def switch(radio, index, soft, hard):
     (radio / f"rfkill{index}" / "hard").write_text(f"{hard}\n")
 
 
-async def test_wifi_set_mode_clears_a_soft_block(iw, tmp_path, monkeypatch):
-    switch(tmp_path / "wlan1" / "phy80211", 3, soft=1, hard=0)
+async def test_iface_set_clears_a_soft_block(iw, bt_sysfs, tmp_path, monkeypatch):
+    switch(tmp_path / "net" / "wlan1" / "phy80211", 3, soft=1, hard=0)
     rfkill_dev = tmp_path / "rfkill"
     monkeypatch.setattr(rfkill, "DEVICE", rfkill_dev)
-    assert [r["blocked"] for r in (await call("wifi_list"))["interfaces"]] == ["soft", None]
-    await call("wifi_set_mode", iface="wlan1", mode="monitor")
+    assert {r["name"]: r["blocked"] for r in (await call("iface_list"))["interfaces"]}["wlan1"] == "soft"
+    await call("iface_set", iface="wlan1", mode="monitor")
     assert rfkill_dev.read_bytes() == struct.pack("=IBBBB", 3, 0, 2, 0, 0)  # unblock switch 3, before the link goes down
-    assert iw[-3:] == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up"]
+    assert [c for c in iw if "wlan1" in c] == ["ip link set wlan1 down", "iw dev wlan1 set type monitor", "ip link set wlan1 up"]
 
 
-async def test_wifi_set_mode_explains_blocks_it_cannot_clear(iw, tmp_path, monkeypatch):
-    switch(tmp_path / "wlan0" / "phy80211", 0, soft=1, hard=1)
-    switch(tmp_path / "wlan1" / "phy80211", 1, soft=1, hard=0)
+async def test_iface_set_explains_blocks_it_cannot_clear(iw, bt_sysfs, tmp_path, monkeypatch):
+    switch(tmp_path / "net" / "wlan0" / "phy80211", 0, soft=1, hard=1)
+    switch(tmp_path / "net" / "wlan1" / "phy80211", 1, soft=1, hard=0)
     monkeypatch.setattr(rfkill, "DEVICE", tmp_path / "missing" / "rfkill")
     with pytest.raises(ToolError, match="hard-blocked"):
-        await call("wifi_set_mode", iface="wlan0", mode="monitor")
+        await call("iface_set", iface="wlan0", mode="monitor")
     with pytest.raises(ToolError, match="/dev/rfkill"):
-        await call("wifi_set_mode", iface="wlan1", mode="monitor")
+        await call("iface_set", iface="wlan1", up=True)
     assert not any(cmd.startswith("ip ") for cmd in iw)  # nothing was changed
 
 
-@pytest.mark.parametrize("tool,args", [
-    ("wifi_set_mode", {"iface": "eth0", "mode": "monitor"}),
-    ("wifi_set_mode", {"iface": "nope", "mode": "monitor"}),
-    ("wifi_set_mode", {"iface": "wlan1", "mode": "ap"}),
-    ("wifi_set_mode", {"iface": "../wlan1", "mode": "managed"}),
-    ("wifi_set_channel", {"iface": "eth0", "channel": 6}),
-    ("wifi_set_channel", {"iface": "wlan1", "channel": 0}),
-    ("wifi_set_channel", {"iface": "-h", "channel": 6}),
+async def test_iface_set_powers_bluetooth_and_clears_its_soft_block(bt_sysfs, tmp_path, monkeypatch):
+    switch(tmp_path / "bt" / "hci0", 5, soft=1, hard=0)
+    monkeypatch.setattr(rfkill, "DEVICE", tmp_path / "rfkill")
+    await call("iface_set", iface="hci0", up=False)
+    assert not (tmp_path / "rfkill").exists()  # switching off leaves the block alone
+    await call("iface_set", iface="hci0", up=True)
+    assert (tmp_path / "rfkill").read_bytes() == struct.pack("=IBBBB", 5, 0, 2, 0, 0)
+
+
+@pytest.mark.parametrize("args", [
+    {"iface": "enp9s0", "mode": "monitor"},
+    {"iface": "nope", "up": True},
+    {"iface": "wlan1", "mode": "ap"},
+    {"iface": "../wlan1", "mode": "managed"},
+    {"iface": "enp9s0", "channel": 6},
+    {"iface": "wlan1", "channel": 0},
+    {"iface": "-h", "channel": 6},
+    {"iface": "wlan1"},
+    {"iface": "hci0", "mode": "monitor"},
+    {"iface": "hci9", "up": True},
 ])
-async def test_wifi_setters_reject_bad_input(iw, tool, args):
-    with pytest.raises(ToolError):
-        await call(tool, **args)
-    assert iw == []
+async def test_iface_set_rejects_bad_input(iw, bt_sysfs, args):
+    with pytest.raises(ToolError, match="Fix: "):
+        await call("iface_set", **args)
+    assert iw == [] and not any(r in (bluetooth.HCIDEVUP, bluetooth.HCIDEVDOWN) for r, _ in bt_sysfs)
 
 
 def test_run_reports_failures():
     assert wifi.run("true") == ""
-    with pytest.raises(ValueError, match="failed"):
+    with pytest.raises(ToolError, match="failed"):
         wifi.run("false")
-    with pytest.raises(ValueError, match="not installed"):
+    with pytest.raises(ToolError, match="not installed"):
         wifi.run("no-such-command-reapr")
 
 
@@ -516,7 +569,7 @@ def radio(monkeypatch):
 
 
 async def test_ble_scan_folds_adverts_into_devices_and_reads_its_own_pcap(radio):
-    out = await call("ble_scan", adapter="hci0", seconds=5, save_as="ble.pcap")
+    out = await call("ble_scan", iface="hci0", seconds=5, save_as="ble.pcap")
     assert radio == [("hci0", 5, True)]
     assert (out["count"], out["saved"]) == (2, "ble.pcap")
     assert out["devices"] == [
@@ -526,7 +579,7 @@ async def test_ble_scan_folds_adverts_into_devices_and_reads_its_own_pcap(radio)
          "manufacturer": None, "tx_power_dbm": 4, "beacon": None, "adverts": 2},
     ]
     assert (await call("ble_scan", pcap="ble.pcap"))["devices"] == out["devices"]
-    for bad in ({}, {"adapter": "hci0", "pcap": "ble.pcap"}):
+    for bad in ({}, {"iface": "hci0", "pcap": "ble.pcap"}):
         with pytest.raises(ToolError):
             await call("ble_scan", **bad)
 
@@ -539,42 +592,22 @@ async def test_ble_scan_reads_radio_sniffer_captures(captures):
 
 
 async def test_ble_scan_pcap_feeds_decode(radio):
-    await call("ble_scan", adapter="hci0", save_as="ble.pcap")
+    await call("ble_scan", iface="hci0", save_as="ble.pcap")
     report = (await call("decode", pcap="ble.pcap", index=1))["layers"][-1]["reports"][0][0]
     assert (report["addr"], report["rssi"]) == (SENSOR, -60)
     assert report["data"][0][1] == {"layer": "EIR_CompleteLocalName", "local_name": "Sensor"}
 
 
-async def test_bt_list_and_set_power(tmp_path, monkeypatch):
-    (tmp_path / "hci0").mkdir()
-    monkeypatch.setattr(bluetooth, "SYSFS", tmp_path)
-    calls = []
-
-    def fake_control(request, arg):
-        calls.append((request, arg if isinstance(arg, int) else None))
-        if request == bluetooth.HCIDEVUP:
-            raise OSError(errno.EALREADY, "Operation already in progress")
-        return struct.pack("H8s6sIB8s", 0, b"hci0", bytes.fromhex("0605040302aa"), 1, 1, bytes([0, 0, 0, 0, 0x40, 0, 0, 0])) + bytes(60)
-
-    monkeypatch.setattr(bluetooth, "control", fake_control)
-    assert await call("bt_list") == {"count": 1, "adapters": [{"adapter": "hci0", "address": "aa:02:03:04:05:06", "powered": True, "le_capable": True, "blocked": None}]}
-    assert await call("bt_set_power", adapter="hci0", on=True) == {"adapter": "hci0", "powered": True}
-    assert calls[-1] == (bluetooth.HCIDEVUP, 0)
-    for bad in ("hci9", "../hci0", "eth0"):
-        with pytest.raises(ToolError):
-            await call("bt_set_power", adapter=bad, on=False)
-
-
-async def test_bt_set_power_clears_a_soft_block(tmp_path, monkeypatch):
-    (tmp_path / "hci0").mkdir()
-    switch(tmp_path / "hci0", 5, soft=1, hard=0)
-    monkeypatch.setattr(bluetooth, "SYSFS", tmp_path)
-    monkeypatch.setattr(rfkill, "DEVICE", tmp_path / "rfkill")
-    monkeypatch.setattr(bluetooth, "control", lambda request, arg: None)
-    await call("bt_set_power", adapter="hci0", on=False)
-    assert not (tmp_path / "rfkill").exists()  # switching off leaves the block alone
-    await call("bt_set_power", adapter="hci0", on=True)
-    assert (tmp_path / "rfkill").read_bytes() == struct.pack("=IBBBB", 5, 0, 2, 0, 0)
+async def test_capture_records_a_bluetooth_adapter_passively(bt_sysfs, monkeypatch):
+    asked = []
+    monkeypatch.setattr(bluetooth, "le_listen", lambda iface, seconds, active, count: (asked.append((iface, active, count)), HEARD)[1])
+    out = await call("capture", iface="hci0", count=10, save_as="bt.pcap")
+    assert asked == [("hci0", False, 10)]
+    assert (out["kind"], out["count"], out["saved"]) == ("bluetooth", 3, "bt.pcap")
+    assert [p["src"] for p in out["packets"]] == [SENSOR, SENSOR, TAG]
+    assert (await call("ble_scan", pcap="bt.pcap"))["count"] == 2
+    with pytest.raises(ToolError, match="Bluetooth"):
+        await call("capture", iface="hci0", filter="tcp")
 
 
 @pytest.fixture
@@ -612,18 +645,33 @@ async def test_pcap_upload(talk, captures, receiver, monkeypatch):
     monkeypatch.setenv("REAPR_UPLOAD_TOKEN", "secret")
     out = await call("pcap_upload", pcap=talk)
     data = (captures / talk).read_bytes()
-    assert out == {"pcap": talk, "destination": "127.0.0.1", "bytes": len(data), "status": 200}
+    assert out == {"pcap": talk, "kind": "network", "destination": "127.0.0.1", "bytes": len(data), "status": 200}
     assert got == [{"path": "/files/talk.pcap/upload?branchName=master", "auth": "Bearer secret", "type": "application/octet-stream", "body": data}]
 
     for url, args, err in [
         (base + "/deny/{filename}", {"pcap": talk}, "HTTP 403: nope"),
         ("ftp://x/{filename}", {"pcap": talk}, "not supported"),
-        (base + "/{filename}", {"pcap": "missing.pcap"}, "no such pcap"),
+        (base + "/{filename}", {"pcap": "missing.pcap"}, "no pcap named"),
         (base + "/{filename}", {"pcap": "../x.pcap"}, "plain file name"),
     ]:
         monkeypatch.setenv("REAPR_UPLOAD_URL", url)
         with pytest.raises(ToolError, match=err):
             await call("pcap_upload", **args)
+
+
+async def test_each_kind_of_data_goes_to_its_own_destination(talk, captures, receiver, monkeypatch):
+    base, got = receiver
+    scapy.wrpcap(str(captures / "ble.pcap"), HEARD)
+    scapy.wrpcap(str(captures / "air.pcap"), [beacon("cafe", "02:00:00:00:00:02", -70)])
+    monkeypatch.setenv("REAPR_UPLOAD_URL", base + "/any/{filename}")
+    monkeypatch.setenv("REAPR_UPLOAD_URL_BLUETOOTH", base + "/bt/{filename}")
+    monkeypatch.delenv("REAPR_UPLOAD_URL_WIFI", raising=False)
+    kinds = [(await call("pcap_upload", pcap=p))["kind"] for p in (talk, "ble.pcap", "air.pcap")]
+    assert kinds == ["network", "bluetooth", "wifi"]
+    assert [g["path"] for g in got] == ["/any/talk.pcap", "/bt/ble.pcap", "/any/air.pcap"]  # wifi has no URL of its own, so it falls back
+    monkeypatch.delenv("REAPR_UPLOAD_URL")
+    with pytest.raises(ToolError, match="REAPR_UPLOAD_URL_NETWORK or REAPR_UPLOAD_URL"):
+        await call("pcap_upload", pcap=talk)
 
 
 @pytest.fixture
@@ -689,6 +737,22 @@ async def test_background_capture_keeps_and_drops_chunks_while_the_receiver_is_d
     assert (done["chunks_sent"], done["chunks_pending"], done["chunks_dropped"]) == (0, 2, 3)
     assert "HTTP 403" in done["error"]
     assert got and all(g["path"].endswith(".pcap") and g["body"].startswith(b"\xd4\xc3\xb2\xa1") for g in got)
+
+
+async def test_background_capture_streams_a_bluetooth_adapter_to_its_own_destination(sniffed, bt_sysfs, receiver, monkeypatch):
+    base, got = receiver
+    opened, ended = [], []
+    monkeypatch.setattr(bluetooth, "scan_socket", lambda iface, active: (opened.append((iface, active)), "sock")[1])
+    monkeypatch.setattr(bluetooth, "end_scan", ended.append)
+    monkeypatch.setenv("REAPR_UPLOAD_URL", base + "/any/{filename}")
+    monkeypatch.setenv("REAPR_UPLOAD_URL_BLUETOOTH", base + "/bt/{filename}")
+    with pytest.raises(ToolError, match="Bluetooth"):
+        await call("capture_start", iface="hci0", filter="tcp")
+    started = await call("capture_start", iface="hci0", upload=True)
+    assert (started["kind"], capture.jobs[started["id"]].sniffer.kw) == ("bluetooth", {"store": False, "opened_socket": "sock"})
+    await call("capture_stop", id=started["id"])
+    assert opened == [("hci0", False)] and ended == ["sock"]  # passive scan, switched off again
+    assert [g["path"] for g in got] == [f"/bt/{started['id']}-00001.pcap"]
 
 
 async def test_background_capture_stops_itself(sniffed):

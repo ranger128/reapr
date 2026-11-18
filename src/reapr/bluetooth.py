@@ -1,4 +1,4 @@
-"""Bluetooth tools: list adapters, switch them on, and discover nearby BLE devices over HCI."""
+"""Bluetooth: adapters (listed and switched by iface_list and iface_set), LE scanning over HCI, and ble_scan."""
 
 import errno
 import fcntl
@@ -14,7 +14,7 @@ import scapy.layers.bluetooth4LE as le
 from pydantic import Field
 from scapy.packet import Packet
 
-from .app import PcapName, mcp
+from .app import Fail, mcp, PcapName
 from .capture import load, pcap_path
 from .rfkill import blocked, unblock
 
@@ -25,7 +25,6 @@ DISALLOWED = 0x0C  # the adapter is already doing what was asked, e.g. the host 
 HCI_ADV = ["adv_ind", "adv_direct_ind", "adv_scan_ind", "adv_nonconn_ind", "scan_rsp"]
 AIR_ADV = {0: "adv_ind", 1: "adv_direct_ind", 2: "adv_nonconn_ind", 4: "scan_rsp", 6: "adv_scan_ind"}
 
-Adapter = Annotated[str, Field(description="Bluetooth adapter name from bt_list, e.g. hci0")]
 Listen = Annotated[float, Field(gt=0, le=300, description="How long to listen")]
 Active = Annotated[bool, Field(description="Also ask each device for its scan response, which usually holds its name. Set false to only listen and transmit nothing")]
 
@@ -34,7 +33,7 @@ def dev_id(adapter: str) -> int:
     """The adapter's number, after checking the name is a real adapter."""
     match = re.fullmatch(r"hci(\d+)", adapter)
     if not match or not (SYSFS / adapter).exists():
-        raise ValueError(f"no such Bluetooth adapter: {adapter}; see bt_list")
+        raise Fail(f"no Bluetooth adapter named {adapter!r}", "pick a bluetooth row from iface_list")
     return int(match.group(1))
 
 
@@ -60,35 +59,48 @@ def command(sock: Any, cmd: Packet) -> None:
     """Send one HCI command and check the adapter accepted it."""
     reply = sock.sr1(bt.HCI_Hdr() / bt.HCI_Command_Hdr() / cmd, timeout=2, verbose=False)
     if reply is None:
-        raise ValueError("the adapter did not answer; power it on with bt_set_power")
+        raise Fail("the adapter did not answer", "power it on with iface_set up=true")
     status = getattr(reply[bt.HCI_Event_Hdr].payload, "status", 0)
     if status not in (0, DISALLOWED):
-        raise ValueError(f"the adapter refused {cmd.name}: status {status:#04x}")
+        raise Fail(f"the adapter refused {cmd.name} with status {status:#04x}", "check it is le_capable in iface_list, or power it off and on with iface_set")
 
 
-def listen(adapter: str, seconds: float, start: list[Packet], stop: list[Packet]) -> list[Packet]:
-    """Run `start` commands, collect HCI events for `seconds`, then always run `stop`."""
+def scan_socket(adapter: str, active: bool) -> Any:
+    """An open HCI socket on the adapter with LE scanning switched on. Close it with end_scan.
+
+    A passive scan (active=False) only listens: nothing goes out over the air.
+    """
+    # shortcut: legacy scanning only, so devices that use only Bluetooth 5 extended advertising are missed; add the extended scan commands if that matters.
     number = dev_id(adapter)
     if not hasattr(socket, "AF_BLUETOOTH"):
-        raise ValueError("this Python was built without Bluetooth socket support")
+        raise Fail("this Python was built without Bluetooth socket support", "run reapr from its Docker image, whose Python has it")
     try:
         sock = scapy.BluetoothHCISocket(number)
     except OSError as e:
-        raise ValueError(f"cannot open {adapter}: {e.strerror}") from None
+        raise Fail(f"cannot open {adapter}: {e.strerror}", "power it on with iface_set up=true; reapr needs NET_RAW and NET_ADMIN") from None
     try:
-        for cmd in start:
-            command(sock, cmd)
-        return list(sock.sniff(timeout=seconds))
+        command(sock, bt.HCI_Cmd_LE_Set_Scan_Parameters(type=int(active)))
+        command(sock, bt.HCI_Cmd_LE_Set_Scan_Enable(enable=1, filter_dups=0))
+    except BaseException:
+        end_scan(sock)
+        raise
+    return sock
+
+
+def end_scan(sock: Any) -> None:
+    try:
+        sock.send(bt.HCI_Hdr() / bt.HCI_Command_Hdr() / bt.HCI_Cmd_LE_Set_Scan_Enable(enable=0))
     finally:
-        for cmd in stop:
-            sock.send(bt.HCI_Hdr() / bt.HCI_Command_Hdr() / cmd)
         sock.close()
 
 
-def le_listen(adapter: str, seconds: float, active: bool) -> list[Packet]:
-    # shortcut: legacy scanning only, so devices that use only Bluetooth 5 extended advertising are missed; add the extended scan commands if that matters.
-    start = [bt.HCI_Cmd_LE_Set_Scan_Parameters(type=int(active)), bt.HCI_Cmd_LE_Set_Scan_Enable(enable=1, filter_dups=0)]
-    return listen(adapter, seconds, start, [bt.HCI_Cmd_LE_Set_Scan_Enable(enable=0)])
+def le_listen(adapter: str, seconds: float, active: bool, count: int = 0) -> list[Packet]:
+    """Every HCI packet the adapter delivers while it scans for `seconds`, or until `count` arrive."""
+    sock = scan_socket(adapter, active)
+    try:
+        return list(sock.sniff(timeout=seconds, count=count))
+    finally:
+        end_scan(sock)
 
 
 def adverts(pkt: Packet) -> Iterator[dict[str, Any]]:
@@ -141,26 +153,20 @@ def note_device(rows: dict[str, dict[str, Any]], advert: dict[str, Any]) -> None
             row["beacon"] = "eddystone"
 
 
-@mcp.tool
-def bt_list() -> dict[str, Any]:
-    """List this machine's Bluetooth adapters.
+def adapters() -> list[str]:
+    return sorted(p.name for p in SYSFS.glob("hci*")) if SYSFS.is_dir() else []
 
-    Returns count and one row per adapter: adapter (e.g. hci0), address, powered, le_capable and
-    blocked (null, "soft" or "hard" when rfkill has turned the radio off).
-    An adapter must be powered before ble_scan can use it; bt_set_power switches it on and clears a soft block.
-    """
-    names = sorted(p.name for p in SYSFS.glob("hci*")) if SYSFS.is_dir() else []
+
+def adapter_info(adapter: str) -> dict[str, Any]:
+    """address, powered, le_capable and blocked for one adapter; null where the kernel cannot be asked."""
     try:
-        rows = [adapter_row(n, control(HCIGETDEVINFO, struct.pack("H", dev_id(n)) + bytes(90))) for n in names]
-    except OSError as e:
-        raise ValueError(f"Bluetooth is not available here: {e.strerror}") from None
-    return {"count": len(rows), "adapters": rows}
+        return adapter_row(adapter, control(HCIGETDEVINFO, struct.pack("H", dev_id(adapter)) + bytes(90)))
+    except OSError:  # no Bluetooth sockets here, e.g. a container without NET_ADMIN
+        return {"adapter": adapter, "address": None, "powered": None, "le_capable": None, "blocked": blocked(SYSFS / adapter)}
 
 
-@mcp.tool
-def bt_set_power(adapter: Adapter, on: bool) -> dict[str, Any]:
-    """Switch a Bluetooth adapter on or off. Switching it on clears an rfkill soft block first.
-    Switching it off drops any connections the host has through it."""
+def set_power(adapter: str, on: bool) -> None:
+    """Switch an adapter on (clearing an rfkill soft block first) or off."""
     number = dev_id(adapter)
     if on:
         unblock(SYSFS / adapter, adapter)
@@ -168,13 +174,12 @@ def bt_set_power(adapter: Adapter, on: bool) -> dict[str, Any]:
         control(HCIDEVUP if on else HCIDEVDOWN, number)
     except OSError as e:
         if e.errno != errno.EALREADY:  # asking for the state it is already in is fine
-            raise ValueError(f"cannot switch {adapter}: {e.strerror}") from None
-    return {"adapter": adapter, "powered": on}
+            raise Fail(f"cannot switch {adapter} {'on' if on else 'off'}: {e.strerror}", "reapr needs NET_ADMIN; if the host's Bluetooth service holds the adapter, stop it or use a spare adapter") from None
 
 
 @mcp.tool
 def ble_scan(
-    adapter: Annotated[str | None, Field(description="Bluetooth adapter name from bt_list, e.g. hci0, to scan live")] = None,
+    iface: Annotated[str | None, Field(description="Bluetooth adapter from iface_list (kind bluetooth), e.g. hci0, to scan live")] = None,
     pcap: Annotated[PcapName | None, Field(description="Read a saved capture instead of scanning live")] = None,
     seconds: Listen = 10,
     active: Active = True,
@@ -186,13 +191,13 @@ def ble_scan(
     signal_dbm (closer to 0 is stronger), connectable, services (UUIDs), manufacturer, tx_power_dbm,
     beacon ("ibeacon", "eddystone" or null) and adverts (how many were heard).
     Phones and wearables change their random address every few minutes, so one device can appear as several rows.
-    A pcap may be one saved by this tool or one recorded by a BLE radio sniffer. For the raw advertisements,
-    save with `save_as` and read the pcap with pcap_read and decode.
+    A pcap may be one saved by this tool or capture, or one recorded by a BLE radio sniffer. For the raw advertisements,
+    save with `save_as` and read the pcap with pcap_read and decode. The adapter must be up; see iface_set.
     """
-    if (adapter is None) == (pcap is None):
-        raise ValueError("give either adapter (to scan live) or pcap (to read a saved capture)")
+    if (iface is None) == (pcap is None):
+        raise Fail("no source to listen to", "give either iface (to scan live) or pcap (to read a saved capture), not both")
     path = pcap_path(save_as) if save_as else None
-    pkts = load(pcap) if pcap is not None else le_listen(adapter, seconds, active)
+    pkts = load(pcap) if pcap is not None else le_listen(iface, seconds, active)
     rows: dict[str, dict[str, Any]] = {}
     for pkt in pkts:
         for advert in adverts(pkt):

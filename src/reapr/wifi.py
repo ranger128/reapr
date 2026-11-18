@@ -1,15 +1,15 @@
-"""WiFi tools: list wireless interfaces, set their mode and channel, and passively scan for networks and clients."""
+"""WiFi: adapters (listed and set by iface_list and iface_set), and passive scans for networks and clients."""
 
 import re
 import subprocess
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal
+from typing import Annotated, Any, Callable
 
 import scapy.all as scapy
 from pydantic import Field
 from scapy.packet import Packet
 
-from .app import PcapName, mcp
+from .app import Fail, mcp, PcapName
 from .capture import load, pcap_path
 from .probes import vendor
 from .rfkill import blocked, unblock
@@ -18,8 +18,7 @@ SYSFS = Path("/sys/class/net")
 RADIOTAP = "803"  # ARPHRD_IEEE80211_RADIOTAP: what a monitor-mode interface reports
 
 
-Wlan = Annotated[str, Field(description="Wireless interface name from wifi_list, e.g. wlan0")]
-Monitor = Annotated[str | None, Field(description="Wireless interface that is already in monitor mode (see wifi_list and wifi_set_mode)")]
+Monitor = Annotated[str | None, Field(description="WiFi adapter from iface_list that is already in monitor mode (see iface_set)")]
 Source = Annotated[PcapName | None, Field(description="Read a saved capture instead of listening live")]
 Listen = Annotated[float, Field(gt=0, le=300, description="How long to listen, shared evenly between `channels`")]
 Channels = Annotated[list[Annotated[int, Field(ge=1, le=233)]] | None, Field(max_length=60, description="Channels to hop through, e.g. [1, 6, 11]. Leave unset to stay on the current channel")]
@@ -31,18 +30,18 @@ def run(*args: str) -> str:
     try:
         done = subprocess.run(args, capture_output=True, text=True, timeout=10)
     except FileNotFoundError:
-        raise ValueError(f"{args[0]} is not installed") from None
+        raise Fail(f"{args[0]} is not installed", "run reapr from its Docker image, or install iw and iproute2") from None
     if done.returncode:
-        raise ValueError(f"{' '.join(args)} failed: {done.stderr.strip() or done.returncode}")
+        raise Fail(f"{' '.join(args)} failed: {done.stderr.strip() or done.returncode}", "check the adapter supports this in iface_list; if NetworkManager owns it, run `nmcli device set <iface> managed no` on the host")
     return done.stdout
 
 
 def wireless(interface: str) -> str:
     """Check that the name is a real wireless interface before it reaches a command line."""
     if Path(interface).name != interface or not (SYSFS / interface).exists():
-        raise ValueError(f"no such interface: {interface}")
+        raise Fail(f"no interface named {interface!r}", "pick a name from iface_list")
     if not (SYSFS / interface / "phy80211").exists():
-        raise ValueError(f"{interface} is not a wireless interface")
+        raise Fail(f"{interface} is not a WiFi adapter", "pick a row with kind wifi from iface_list")
     return interface
 
 
@@ -151,7 +150,7 @@ def note_client(rows: dict[str, dict[str, Any]], pkt: Packet) -> None:
 def hear(iface: str | None, pcap: str | None, seconds: float, channels: list[int] | None, save_as: str | None, handle: Callable[[Packet], None]) -> str | None:
     """Feed every frame from a monitor-mode interface or a saved pcap to `handle`. Returns the pcap name written, if any."""
     if (iface is None) == (pcap is None):
-        raise ValueError("give either iface (to listen live) or pcap (to read a saved capture)")
+        raise Fail("no source to listen to", "give either iface (to listen live) or pcap (to read a saved capture), not both")
     path = pcap_path(save_as) if save_as else None
     if pcap is not None:
         frames = load(pcap)
@@ -160,11 +159,8 @@ def hear(iface: str | None, pcap: str | None, seconds: float, channels: list[int
         if path:
             scapy.wrpcap(str(path), frames)
         return path.name if path else None
-    link = SYSFS / iface / "type"
-    if Path(iface).name != iface or not link.is_file():
-        raise ValueError(f"no such interface: {iface}")
-    if link.read_text().strip() != RADIOTAP:
-        raise ValueError(f"{iface} is not in monitor mode; switch it with wifi_set_mode first")
+    if (SYSFS / wireless(iface) / "type").read_text().strip() != RADIOTAP:
+        raise Fail(f"{iface} is not in monitor mode", "switch it with iface_set mode=monitor first")
     writer = scapy.PcapWriter(str(path)) if path else None
 
     def each(frame: Packet) -> None:
@@ -183,44 +179,21 @@ def hear(iface: str | None, pcap: str | None, seconds: float, channels: list[int
     return path.name if path else None
 
 
-@mcp.tool
-def wifi_list() -> dict[str, Any]:
-    """List wireless interfaces with their current mode, channel and whether they can do monitor mode.
-
-    Returns count and a row per interface: name, phy, mac, mode (e.g. managed or monitor), channel, monitor_capable and
-    blocked (null, "soft" or "hard" when rfkill has turned the radio off). Pass a name to wifi_set_mode,
-    wifi_set_channel and wifi_scan. wifi_set_mode clears a soft block; a hard block is a physical switch or BIOS setting.
-    """
+def adapters() -> dict[str, dict[str, Any]]:
+    """mode, channel and monitor_capable for each WiFi adapter, by name."""
     rows = parse_iw_dev(run("iw", "dev"))
     capable = {phy: supports_monitor(run("iw", "phy", phy, "info")) for phy in {r["phy"] for r in rows}}
-    return {"count": len(rows), "interfaces": [{**r, "monitor_capable": capable[r["phy"]], "blocked": blocked(SYSFS / r["name"] / "phy80211")} for r in rows]}
+    return {r["name"]: {"mode": r["mode"], "channel": r["channel"], "monitor_capable": capable[r["phy"]]} for r in rows}
 
 
-@mcp.tool
-def wifi_set_mode(iface: Wlan, mode: Literal["managed", "monitor"]) -> dict[str, Any]:
-    """Switch a wireless interface between managed (normal) and monitor mode.
-
-    Monitor mode is what wifi_scan needs. It disconnects the interface from its WiFi network
-    until it is set back to managed, so do not use the adapter that carries your own connection.
-    Clears an rfkill soft block on the radio first.
-    """
-    unblock(SYSFS / wireless(iface) / "phy80211", iface)
+def set_mode(iface: str, mode: str) -> None:
+    """Switch between managed and monitor mode, clearing an rfkill soft block first and leaving the adapter up."""
+    unblock(SYSFS / iface / "phy80211", iface)
     run("ip", "link", "set", iface, "down")
     try:
         run("iw", "dev", iface, "set", "type", mode)
     finally:
         run("ip", "link", "set", iface, "up")  # never leave the interface down after a refused change
-    return {"iface": iface, "mode": mode}
-
-
-@mcp.tool
-def wifi_set_channel(iface: Wlan, channel: Annotated[int, Field(ge=1, le=233, description="Channel number, e.g. 1, 6, 11 or 36")]) -> dict[str, Any]:
-    """Tune a monitor-mode interface to a channel, so the next wifi_scan hears that channel.
-
-    Nearly all 2.4 GHz networks are on channels 1, 6 and 11. Common 5 GHz channels are 36, 40, 44, 48 and 149 to 165.
-    """
-    run("iw", "dev", wireless(iface), "set", "channel", str(channel))
-    return {"iface": iface, "channel": channel}
 
 
 @mcp.tool

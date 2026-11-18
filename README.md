@@ -5,7 +5,7 @@
 
 **Scapy as a toolbox for AI agents, served over [MCP](https://modelcontextprotocol.io).**
 
-reapr exposes [Scapy](https://scapy.net) as 34 small tools for discovery, probing, capture, pcap analysis, WiFi, Bluetooth LE and raw packets. Each tool does one job and returns flat rows that feed the next tool, so agents can compose them into whatever they need.
+reapr exposes [Scapy](https://scapy.net) as 30 small tools for discovery, probing, capture, pcap analysis, WiFi, Bluetooth LE and raw packets. Each tool does one job and returns flat rows that feed the next tool, so agents can compose them into whatever they need.
 
 > [!WARNING]
 > reapr sends and captures real traffic. Use it only on networks you own or are authorized to test. The MCP server has **no authentication**, so keep it on loopback or behind your tailnet's access rules.
@@ -107,6 +107,7 @@ Use the same `docker` command and arguments in your client's `mcpServers` config
 | `TS_AUTHKEY` | unset | Tailscale auth key. Tailscale only starts when this is set. |
 | `TS_HOSTNAME` | `reapr` | Node name on the tailnet. |
 | `REAPR_UPLOAD_URL` | unset | Where `pcap_upload` and streaming captures POST, with `{filename}` standing for the file or chunk name. Uploads are off while unset. |
+| `REAPR_UPLOAD_URL_NETWORK`, `_WIFI`, `_BLUETOOTH` | unset | A destination of its own for one kind of data. A kind without one uses `REAPR_UPLOAD_URL`. |
 | `REAPR_UPLOAD_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with each upload. |
 
 ### Uploading pcaps
@@ -114,18 +115,22 @@ Use the same `docker` command and arguments in your client's `mcpServers` config
 `pcap_upload` sends a saved pcap to any HTTP endpoint you run or use. For each upload reapr makes one request:
 
 ```http
-POST <REAPR_UPLOAD_URL, with {filename} replaced by the URL-encoded pcap name>
+POST <the URL for the pcap's kind, with {filename} replaced by the URL-encoded pcap name>
 Content-Type: application/octet-stream
 Authorization: Bearer <REAPR_UPLOAD_TOKEN>   (only when set)
 
 <the pcap file's raw bytes>
 ```
 
-Any 2xx answer counts as success; anything else is reported back with the start of the response body. The agent only names the pcap, so the URL and token never reach it. Query parameters in the URL are kept, so receivers that need extra options can take them there. Compose passes both variables from `.env`; for stdio, add `-e REAPR_UPLOAD_URL -e REAPR_UPLOAD_TOKEN` to `docker run`.
+Each capture is one kind of data: `network` (wired and other IP interfaces), `wifi` (802.11 frames from a monitor-mode adapter) or `bluetooth` (HCI traffic and LE advertisements). reapr tells them apart by the pcap's link type, or for a streaming capture by its interface, and sends each kind to `REAPR_UPLOAD_URL_<KIND>` when set, otherwise to `REAPR_UPLOAD_URL`. So, for example, each kind can land in its own Foundry dataset, while one shared URL still works. Results report the `kind`.
+
+Any 2xx answer counts as success; anything else is reported back with the start of the response body. The agent only names the pcap, so the URL and token never reach it. Query parameters in the URL are kept, so receivers that need extra options can take them there. Compose passes both variables from `.env`; for stdio, add `-e REAPR_UPLOAD_URL -e REAPR_UPLOAD_TOKEN` (and any `-e REAPR_UPLOAD_URL_<KIND>`) to `docker run`.
 
 ### Background captures and streaming
 
-`capture_start` starts a capture and returns at once, so the agent can keep working (for example on a second interface) while it runs. `capture_list` shows progress and `capture_stop` ends it. Without `upload` it saves a pcap the pcap tools can read even mid-capture. With `upload: true` it POSTs a chunk every `chunk_seconds` to `REAPR_UPLOAD_URL`, named `<id>-<seq>.pcap` or `.json`:
+`capture` and `capture_start` take any interface from `iface_list`: a network interface, a WiFi adapter (in monitor mode to record raw 802.11 frames) or a Bluetooth adapter, which records its HCI traffic while scanning passively, so every LE advertisement heard is in the pcap. BPF `filter`s do not apply to Bluetooth.
+
+`capture_start` starts a capture and returns at once, so the agent can keep working (for example on a second interface) while it runs. `capture_list` shows progress and `capture_stop` ends it. Without `upload` it saves a pcap the pcap tools can read even mid-capture. With `upload: true` it POSTs a chunk every `chunk_seconds` to the URL for its kind, named `<id>-<seq>.pcap` or `.json`:
 
 - `format: "pcap"` sends each chunk as a pcap file (`Content-Type: application/vnd.tcpdump.pcap`).
 - `format: "json"` sends `{"records": [...]}` (`application/json`), one record per packet with `capture`, `index`, `time` (epoch seconds), `src`, `dst`, `proto`, `sport`, `dport`, `length`, `summary` and `raw` (the packet bytes, base64).
@@ -138,17 +143,19 @@ To reach reapr from your other devices, set `TS_AUTHKEY` in `.env` (copy [`.env.
 
 ## Tools
 
-Tools are named `<noun>_<verb>`: `list` shows what this machine has, `scan` finds things, `probe` tests targets you name and `query` asks one question. Each tool's MCP description documents its parameters, and the shared conventions are in [docs/tools.md](docs/tools.md).
+Tools are named `<noun>_<verb>`: `list` shows what this machine has, `set` changes it, `scan` finds things, `probe` tests targets you name and `query` asks one question. Each tool's MCP description documents its parameters, and the shared conventions are in [docs/tools.md](docs/tools.md).
 
 | Area | Tools |
 | --- | --- |
-| Interfaces | `iface_list` |
+| Interfaces (network, WiFi and Bluetooth) | `iface_list`, `iface_set` |
 | Discovery | `arp_scan`, `ping_scan`, `dhcp_scan`, `mdns_scan`, `ssdp_scan` |
 | Probes and queries | `ping`, `tcp_probe`, `udp_probe`, `dns_query`, `mdns_query`, `traceroute` |
 | Capture and pcaps | `capture`, `capture_start`, `capture_list`, `capture_stop`, `pcap_list`, `pcap_stats`, `pcap_flows`, `pcap_filter`, `pcap_read`, `decode`, `pcap_upload` |
-| WiFi | `wifi_list`, `wifi_set_mode`, `wifi_set_channel`, `wifi_scan`, `wifi_client_scan` |
-| Bluetooth LE | `bt_list`, `bt_set_power`, `ble_scan` |
+| WiFi | `wifi_scan`, `wifi_client_scan` |
+| Bluetooth LE | `ble_scan` |
 | Raw packets | `craft`, `send`, `send_recv` |
+
+Every error reads `<what went wrong>. Fix: <what to do>`, whichever tool raised it.
 
 A typical chain: `iface_list` gives the subnet for `arp_scan`, whose IPs feed `tcp_probe`. Calls run in parallel, so a `capture` with `save_as` alongside other tools records their traffic, ready for `pcap_stats`, `pcap_flows` and `decode`.
 
@@ -165,9 +172,11 @@ Inputs are bounded so a call cannot run away: for example at most 1,000 ports or
 > [!NOTE]
 > These tools are tested against recorded frames only and have not been verified on real hardware yet.
 
-- **WiFi** is receive-only. Use `wifi_list` to find a `monitor_capable` adapter, `wifi_set_mode` to switch it to monitor mode (this drops its WiFi connection), then `wifi_scan` or `wifi_client_scan` with `channels`, e.g. `[1, 6, 11]`, to hop. If NetworkManager keeps resetting the adapter, run `nmcli device set wlan1 managed no`.
-- **Bluetooth**: `bt_list` and `bt_set_power` to find and power an adapter, then `ble_scan`. Pass `active: false` to listen without transmitting. The host's own Bluetooth service can interfere with a shared adapter.
-- **rfkill**: `wifi_list` and `bt_list` show whether each radio is `blocked` (`soft` or `hard`). `wifi_set_mode` and `bt_set_power` clear a soft block if the container has `/dev/rfkill` (Compose passes it; for `docker run` add `--device /dev/rfkill`). A hard block is a hardware switch or BIOS setting only you can undo, and stopping the host from re-blocking (airplane mode, NetworkManager) is up to you.
+WiFi and Bluetooth adapters are rows in `iface_list` like any other interface, with `kind` `wifi` or `bluetooth`, and `iface_set` changes all of them: `up` for every kind (for a radio, power), `mode` and `channel` for WiFi.
+
+- **WiFi** is receive-only. Find a `monitor_capable` row in `iface_list`, switch it with `iface_set` `mode: "monitor"` (this drops its WiFi connection), then `capture`, `wifi_scan` or `wifi_client_scan`, the scans with `channels`, e.g. `[1, 6, 11]`, to hop. If NetworkManager keeps resetting the adapter, run `nmcli device set wlan1 managed no`.
+- **Bluetooth**: power an adapter with `iface_set` `up: true`, then `capture` or `ble_scan`. `capture` scans passively, and `ble_scan` does with `active: false`. The host's own Bluetooth service can interfere with a shared adapter.
+- **rfkill**: `iface_list` shows whether each radio is `blocked` (`soft` or `hard`). `iface_set` clears a soft block when switching a radio on or to a new mode if the container has `/dev/rfkill` (Compose passes it; for `docker run` add `--device /dev/rfkill`). A hard block is a hardware switch or BIOS setting only you can undo, and stopping the host from re-blocking (airplane mode, NetworkManager) is up to you.
 
 ## Development
 
