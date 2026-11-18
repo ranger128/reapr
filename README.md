@@ -106,6 +106,7 @@ Use the same `docker` command and arguments in your client's `mcpServers` config
 | `REAPR_CAPTURES` | `/captures` in the image | Directory for saved pcaps. |
 | `TS_AUTHKEY` | unset | Tailscale auth key. Tailscale only starts when this is set. |
 | `TS_HOSTNAME` | `reapr` | Node name on the tailnet. |
+| `ZT_NETWORK_ID` | unset | ZeroTier network to join. ZeroTier only starts when this is set. |
 | `REAPR_UPLOAD_URL` | unset | Where `pcap_upload` and streaming captures POST, with `{filename}` standing for the file or chunk name. Uploads are off while unset. |
 | `REAPR_UPLOAD_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with each upload. |
 
@@ -135,6 +136,10 @@ Each capture stops at `max_seconds` (default an hour) and a saved one at 1 GiB, 
 ### Tailscale
 
 To reach reapr from your other devices, set `TS_AUTHKEY` in `.env` (copy [`.env.example`](.env.example)) and run `docker compose up --build -d`. The server is then available at `http://reapr:8000/mcp` on your tailnet. It still listens only on loopback, so it is not exposed to the LAN, and the node's identity persists in the `tailscale` volume. For stdio, add `-e TS_AUTHKEY --device /dev/net/tun -v reapr-tailscale:/var/lib/tailscale` to `docker run`. If the host already runs Tailscale, reapr leaves it alone and does not start its own.
+
+### ZeroTier
+
+ZeroTier has no auth key: a node joins with the network ID and then has to be authorized on the network's controller, unless the network is public. Set `ZT_NETWORK_ID` in `.env`, run `docker compose up --build -d`, and authorize the node ID from the logs (`docker compose logs reapr`) in ZeroTier Central. Once authorized, the logs show `http://<zerotier ip>:8000/mcp`; reapr still listens on loopback and only that ZeroTier address is forwarded to it. The identity persists in the `zerotier` volume, so authorization is needed once. For stdio, add `-e ZT_NETWORK_ID --device /dev/net/tun -v reapr-zerotier:/var/lib/zerotier-one` to `docker run`. If the host already runs ZeroTier, reapr leaves it alone.
 
 ## Tools
 

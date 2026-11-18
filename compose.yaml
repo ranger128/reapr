@@ -1,5 +1,5 @@
 # Runs reapr as a streamable HTTP server on http://127.0.0.1:8000/mcp.
-# Set TS_AUTHKEY in .env or the environment to also join your tailnet.
+# Set TS_AUTHKEY in .env or the environment to also join your tailnet, or ZT_NETWORK_ID to join a ZeroTier network.
 services:
   reapr:
     build: .
@@ -10,6 +10,7 @@ services:
     environment:
       - TS_AUTHKEY
       - TS_HOSTNAME
+      - ZT_NETWORK_ID
       - REAPR_UPLOAD_URL
       - REAPR_UPLOAD_TOKEN
     devices:
@@ -19,6 +20,8 @@ services:
     volumes:
       - ./captures:/captures
       - tailscale:/var/lib/tailscale
+      - zerotier:/var/lib/zerotier-one
 
 volumes:
   tailscale:
+  zerotier:
