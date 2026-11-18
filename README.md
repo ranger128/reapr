@@ -194,3 +194,5 @@ sudo uv run reapr --http  # HTTP on the host
 ```
 
 Tools live in `src/reapr/`, one module per area. Add a tool only when a real task needs it and `send_recv` cannot express it, follow [docs/tools.md](docs/tools.md), and add a test.
+
+test
