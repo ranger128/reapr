@@ -31,10 +31,25 @@ if [ -n "$TS_AUTHKEY" ]; then
   } >&2
 fi
 
+# Forwards the HTTP port from a ZeroTier address to the loopback server.
+zt_expose() {
+  if [ -n "$http" ]; then
+    socat "TCP-LISTEN:$port,bind=$1,fork,reuseaddr" "TCP:127.0.0.1:$port" &
+    echo "reapr: on ZeroTier at http://$1:$port/mcp"
+  else
+    echo "reapr: on ZeroTier as $1"
+  fi
+}
+
 if [ -n "$ZT_NETWORK_ID" ]; then
   {
     if ls /sys/class/net | grep -q '^zt'; then
-      echo "reapr: a zt interface already exists, so this host is already running ZeroTier. Not starting a second one."
+      # shortcut: the host's zt interfaces cannot be told apart by network without its ZeroTier token, so every one
+      # of them is used; read the token from the host's /var/lib/zerotier-one if the host is on several networks.
+      ips=$(ip -4 -o addr show | awk '$2 ~ /^zt/ {sub(/\/.*/, "", $4); print $4}')
+      echo "reapr: this host already runs ZeroTier, so reapr uses the host's ZeroTier address instead of joining a second time."
+      if [ -z "$ips" ]; then echo "reapr: the host's zt interface has no IPv4 address yet. Restart reapr once it has one."; fi
+      for ip4 in $ips; do zt_expose "$ip4"; done
     elif [ ! -c /dev/net/tun ]; then
       echo "reapr: ZeroTier needs /dev/net/tun (add --device /dev/net/tun). Not joining $ZT_NETWORK_ID."
     else
@@ -52,12 +67,7 @@ if [ -n "$ZT_NETWORK_ID" ]; then
           if [ "$now" != "$last" ]; then echo "reapr: ZeroTier $now"; last=$now; fi
           sleep 2
         done
-        if [ -n "$http" ]; then
-          socat "TCP-LISTEN:$port,bind=$ip4,fork,reuseaddr" "TCP:127.0.0.1:$port" &
-          echo "reapr: on ZeroTier at http://$ip4:$port/mcp"
-        else
-          echo "reapr: on ZeroTier as $ip4"
-        fi
+        zt_expose "$ip4"
       ) &
     fi
   } >&2
